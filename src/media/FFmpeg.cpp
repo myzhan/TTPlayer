@@ -74,6 +74,16 @@ static const QHash<QString, QString> &nameOverrides() {
         {"flac", "FLAC"},
         {"vorbis", "Vorbis"},
         {"opus", "Opus"},
+        {"speex", "Speex"},
+        {"atrac3", "ATRAC3"},
+        {"atrac3p", "ATRAC3+"},
+        {"atrac3al", "ATRAC3 AL"},
+        {"atrac3pal", "ATRAC3+ AL"},
+        {"ra_144", "RealAudio 14.4"},
+        {"ra_288", "RealAudio 28.8"},
+        {"cook", "RealAudio Cook"},
+        {"sipr", "RealAudio SIPR"},
+        {"pcm_bluray", "Blu-ray LPCM"},
         {"alac", "ALAC"},
         {"ape", "APE"},
         {"wavpack", "WavPack"},
@@ -192,8 +202,9 @@ const QSet<QString> &playableExtensions() {
     static const QSet<QString> set = [] {
         QSet<QString> s = demuxerExtensions();
         // 部分 demuxer 不声明后缀；另补常用别名，扫描与文件选择器共用。
-        const QStringList undeclared{"dsf",  "dff", "au",   "snd", "w64", "wma", "asf", "wmv", "wv",  "ape",
-                                     "aifc", "afc", "opus", "oga", "mp1", "mpp", "mp+", "amr", "awb", "truehd"};
+        const QStringList undeclared{"dsf", "dff",    "au",  "snd",  "w64", "wma",  "asf", "wmv",  "wv",
+                                     "ape", "aifc",   "afc", "opus", "oga", "mp1",  "mpp", "mp+",  "amr",
+                                     "awb", "truehd", "spx", "ra",   "rm",  "rmvb", "ts",  "m2ts", "mts"};
         // 保底白名单：本项目从第一天就支持的格式（运行时查询失败时仍可用）
         const QStringList floor{"mp3", "m4a", "mp4", "aac", "flac", "wav", "aiff", "aif", "caf"};
         for (const QString &e : undeclared)

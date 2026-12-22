@@ -14,6 +14,7 @@
 
 #include "models/PlayQueue.h"
 #include "models/RadioStations.h"
+#include "models/SpectrumStyle.h"
 #include "models/UserPlaylist.h"
 #include "audio/EQ.h"
 
@@ -42,6 +43,7 @@ struct Loaded {
     std::array<double, Equalizer::kBands> eqGains{};
     double transparency = 0.15;
     bool glass = true;
+    SpectrumStyle spectrumStyle = SpectrumStyle::Bars;
     QString windowFrame; // "x,y,w,h"
     QString dockFrame;   // 停靠组锚点几何 "left,top,width"（SkinDock）
     QString panelFrames; // 各可停靠面板几何+吸附态 "pl=x,y,w,h,d;eq=..;ly=.."（旧档缺=空，全默认吸附）

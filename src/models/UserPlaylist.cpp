@@ -1,4 +1,5 @@
 #include "UserPlaylist.h"
+#include "Track.h"
 
 #include <QUuid>
 
@@ -7,7 +8,7 @@ QStringList UserPlaylist::dedup(const QStringList &keys) {
     QSet<QString> seen;
     out.reserve(keys.size());
     for (const QString &k : keys)
-        if (!seen.contains(k)) {
+        if (!Track::isCdKey(k) && !seen.contains(k)) {
             seen.insert(k);
             out.append(k);
         }
@@ -84,7 +85,7 @@ int UserPlaylists::addKeys(const QStringList &newKeys, const QString &id) {
     const int before = m_items[i].keys.size();
     QSet<QString> seen(m_items[i].keys.constBegin(), m_items[i].keys.constEnd());
     for (const QString &k : newKeys)
-        if (!seen.contains(k)) {
+        if (!Track::isCdKey(k) && !seen.contains(k)) {
             seen.insert(k);
             m_items[i].keys.append(k);
         }
@@ -132,7 +133,7 @@ int UserPlaylists::replaceKeys(const QHash<QString, QString> &map) {
         bool changed = false;
         for (QString &k : p.keys) {
             auto it = map.find(k);
-            if (it != map.end() && it.value() != k) {
+            if (it != map.end() && it.value() != k && !Track::isCdKey(it.value())) {
                 k = it.value();
                 changed = true;
             }

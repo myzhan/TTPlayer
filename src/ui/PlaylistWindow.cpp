@@ -224,6 +224,7 @@ void PlaylistWindow::removeRows(const QList<int> &rows) {
 // 菜单持有曲目身份快照，期间换页或重排不会把旧行号误用到另一首歌。
 void PlaylistWindow::removeTracks(const QString &view, const QList<Track> &picked, bool searchHits) {
     // 媒体库页是扫描的只读投影：删不动，先说清楚该去哪里收
+    if (Collections::isCdView(view)) return;
     if (!searchHits && view == Collections::kLibraryViewId) {
         QMessageBox::information(
             this, QStringLiteral("媒体库"),
@@ -234,7 +235,7 @@ void PlaylistWindow::removeTracks(const QString &view, const QList<Track> &picke
         QSet<QString> keys;
         QList<Track> hits;
         for (const Track &track : picked)
-            if (!keys.contains(track.identityKey())) {
+            if (!track.isCd() && !keys.contains(track.identityKey())) {
                 keys.insert(track.identityKey());
                 hits << track;
             }
@@ -305,8 +306,12 @@ void PlaylistWindow::refreshGroups() {
         ++row;
     }
     m_groups->setCurrentRow(wantRow >= 0 ? wantRow : fallbackRow);
-    // 同步当前页的空提示（启动/重扫可能没走过 showPage）
-    m_view->setEmptyHint(Collections::emptyHintFor(m_collections->viewId()));
+    if (Collections::isCdView(want) && !m_collections->hasCdView(want)) {
+        showPage(Collections::kAllViewId);
+    } else if (!m_view->filterActive()) {
+        // 同步当前页的空提示（启动/重扫可能没走过 showPage）
+        m_view->setEmptyHint(Collections::emptyHintFor(want));
+    }
 }
 
 void PlaylistWindow::refreshFavorites() {
@@ -324,6 +329,7 @@ void PlaylistWindow::refreshFavorites() {
 }
 
 void PlaylistWindow::showPage(const QString &viewId) {
+    if (Collections::isCdView(viewId) && !m_collections->hasCdView(viewId)) return;
     m_beforeSearch.reset();
     m_formats.clear();
     m_debounce->stop();
@@ -382,6 +388,7 @@ void PlaylistWindow::applySearch() {
 }
 
 void PlaylistWindow::focusSearch() {
+    if (Collections::isCdView(m_collections->viewId())) return;
     if (!m_searchOpen) {
         m_searchOpen = true;
         m_search->setVisible(true);
@@ -392,6 +399,7 @@ void PlaylistWindow::focusSearch() {
 }
 
 void PlaylistWindow::probeSearch(const QString &text) {
+    if (Collections::isCdView(m_collections->viewId())) return;
     focusSearch();
     m_debounce->stop();
     m_search->setText(text); // textChanged 会重启防抖，这里立即应用并停掉它
@@ -427,6 +435,7 @@ void PlaylistWindow::clearFormats() {
 }
 
 void PlaylistWindow::updateInfo() {
+    m_searchToggle->setEnabled(!Collections::isCdView(m_collections->viewId()));
     const bool filteredByFormat = !m_formats.isEmpty();
     m_searchToggle->setLit(m_searchOpen || filteredByFormat);
     m_searchToggle->setToolTip(filteredByFormat ? QStringLiteral("已启用格式筛选；右键更改")
@@ -499,13 +508,26 @@ void PlaylistWindow::buildSidebarMenu(QMenu &menu, const QString &id) {
     const bool current = id == source;
     const bool filtered = current && m_view->filterActive();
     const bool custom = m_collections->playlists().contains(id);
-    const bool library = id == Collections::kLibraryViewId;
     const QList<Track> target = m_collections->tracksOf(id);
+    if (Collections::isCdView(id)) {
+        const Track currentTrack = m_controller->currentTrack();
+        if (currentTrack.isCd() && std::any_of(target.cbegin(), target.cend(), [&currentTrack](const Track &track) {
+                return track.identityKey() == currentTrack.identityKey();
+            })) {
+            connect(menu.addAction(QStringLiteral("定位当前曲")), &QAction::triggered, this, [this, id] {
+                if (!m_collections->hasCdView(id)) return;
+                if (m_collections->viewId() != id) showPage(id);
+                m_view->scrollToCurrent();
+            });
+        }
+        return;
+    }
+    const bool library = id == Collections::kLibraryViewId;
     const QList<Track> displayed = m_controller->tracks();
     QList<Track> picked;
     QStringList keys;
     for (const int row : m_view->selectedRows()) {
-        if (row < 0 || row >= displayed.size()) continue;
+        if (row < 0 || row >= displayed.size() || displayed[row].isCd()) continue;
         picked << displayed[row];
         keys << displayed[row].identityKey();
     }
@@ -660,7 +682,7 @@ void PlaylistWindow::createPlaylist() {
 
 // 左栏定义级动作绑定右键目标；固定页不能重命名或删除。
 void PlaylistWindow::buildListMenu(QMenu *menu, const QString &id) {
-    if (!menu) return;
+    if (!menu || Collections::isCdView(id)) return;
     if (!menu->isEmpty()) menu->addSeparator();
     const bool custom = m_collections->playlists().contains(id);
     connect(menu->addAction(QStringLiteral("新建列表…")), &QAction::triggered, this, &PlaylistWindow::createPlaylist);
@@ -774,6 +796,10 @@ int PlaylistWindow::addTracksToPlaylist(const QList<Track> &tracks, const QStrin
 void PlaylistWindow::dropEvent(QDropEvent *event) {
     // 自建列表页：拖进来的目录/音频直接进此列表；其它页保持「导入媒体库」的原行为。
     const QString id = selectedViewId();
+    if (Collections::isCdView(id)) {
+        event->ignore();
+        return;
+    }
     if (event->mimeData()->hasUrls() && m_collections->playlists().contains(id)) {
         QStringList paths;
         for (const QUrl &url : event->mimeData()->urls())

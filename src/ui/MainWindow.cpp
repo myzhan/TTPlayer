@@ -11,6 +11,7 @@
 #include "ConvertWindow.h"
 #include "SkinDock.h"
 #include "SettingsWindow.h"
+#include "NesWindow.h"
 #include "media/CoverArt.h"
 #include "media/CueSheet.h"
 #include "library/LibraryStore.h"
@@ -29,6 +30,7 @@
 #endif
 #include "media/Decoder.h"
 #include "media/FFmpeg.h"
+#include "media/cd/CdCatalog.h"
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -57,7 +59,9 @@
 #include <QHash>
 #include <cmath>
 #include <memory>
+#include <utility>
 #include <QDropEvent>
+#include <QProcess>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QWindow>
@@ -322,8 +326,10 @@ private:
 
 } // namespace
 
-MainWindow::MainWindow(PlayerController *controller, AudioEnginePtr engine, QWidget *parent)
-    : QWidget(parent), m_controller(controller), m_engine(std::move(engine)) {
+MainWindow::MainWindow(PlayerController *controller, AudioEnginePtr engine, QWidget *parent,
+                       std::shared_ptr<Cd::Backend> cdBackend)
+    : QWidget(parent), m_controller(controller), m_engine(std::move(engine)),
+      m_cdCatalog(std::make_unique<Cd::Catalog>(std::move(cdBackend))) {
     setWindowTitle(QStringLiteral("千千静听"));
     // 无边框：主窗自绘了主题标题栏，不能再挂原生标题栏（否则叠成两条、又高又丑）。
     // 拖动靠标题条 startSystemMove，缩放靠下面 mousePressEvent 的 startSystemResize。
@@ -595,6 +601,21 @@ MainWindow::MainWindow(PlayerController *controller, AudioEnginePtr engine, QWid
         if (m_playlist) m_playlist->focusSearch();
     });
     new PlayerKeys(this);
+    connect(m_controller, &PlayerController::inputFailed, this,
+            [this](const QString &problem) { m_status->setText(problem); });
+    connect(m_cdCatalog.get(), &Cd::Catalog::changed, this, [this] {
+        const auto discs = m_cdCatalog->discs();
+        m_collections.setCdDiscs(discs);
+        m_controller->setCdDiscs(discs);
+        const QString view = m_collections.viewId();
+        if (m_playlist) {
+            m_playlist->refreshGroups();
+        } else if (Collections::isCdView(view) && !m_collections.hasCdView(view)) {
+            m_collections.setViewId(Collections::kAllViewId);
+            m_controller->setTracks(m_collections.currentTracks());
+        }
+    });
+    m_cdCatalog->start();
 }
 
 void MainWindow::applyVolume() {
@@ -604,11 +625,18 @@ void MainWindow::applyVolume() {
 }
 
 MainWindow::~MainWindow() {
+    if (m_nesProcess && m_nesProcess->state() != QProcess::NotRunning) {
+        m_nesProcess->disconnect(this);
+        m_nesProcess->kill();
+        m_nesProcess->waitForFinished(1000);
+    }
     if (m_watchCancel) m_watchCancel->store(true);
     if (m_importCancel) m_importCancel->store(true);
     if (m_restoreCancel) m_restoreCancel->store(true);
     cancelLibraryScan();
     m_sceneReady = false;
+    m_controller->setCdDiscs({});
+    m_cdCatalog.reset();
     delete m_dock;
     m_dock = nullptr;
     m_dockReady = false;
@@ -642,7 +670,7 @@ void MainWindow::setUserVolume(double volume) {
 // Cmd+D 与行内爱心复用集合层及页面刷新，不重建播放上下文。
 void MainWindow::toggleFavoriteCurrent() {
     const Track t = m_controller->currentTrack();
-    if (t.isNull()) return;
+    if (t.isNull() || t.isCd()) return;
     m_collections.toggleFavorite(t.identityKey());
     if (m_playlist) m_playlist->refreshFavorites();
     saveState();
@@ -912,12 +940,23 @@ void MainWindow::toggleGroupVisibility() {
         hideGroupToBackground();
 }
 
+SpectrumStyle MainWindow::spectrumStyle() const {
+    return m_spectrum->spectrumStyle();
+}
+
+void MainWindow::setSpectrumStyle(SpectrumStyle style) {
+    if (spectrumStyle() == style) return;
+    m_spectrum->setSpectrumStyle(style);
+    saveState();
+}
+
 void MainWindow::loadState() {
     const LibraryStore::Loaded s = LibraryStore::load();
     if (!s.valid) return;
     m_collections.loadFrom(s); // 收藏 / 歌单 / 上次在看的页先恢复（F04/F05）
     GlassStyle::setEnabled(s.glass);
     GlassStyle::setTransparency(float(s.transparency));
+    m_spectrum->setSpectrumStyle(s.spectrumStyle);
     m_vol = s.volume;
     m_muted = s.muted;
     m_volume->setValue(m_vol);
@@ -988,6 +1027,7 @@ void MainWindow::saveState() {
     s.eqGains = m_engine->eqGains();
     s.transparency = GlassStyle::transparency();
     s.glass = GlassStyle::enabled();
+    s.spectrumStyle = spectrumStyle();
     const QRect g = geometry();
     s.windowFrame = LibraryStore::frameToString(g.x(), g.y(), g.width(), g.height());
     if (m_dock) s.dockFrame = m_dock->geometryString();      // 停靠组锚点左上角 + 同宽
@@ -1019,23 +1059,22 @@ void MainWindow::saveState() {
 void MainWindow::captureResume(LibraryStore::Loaded &s) const {
     // 基础播放现场：序列、当前游标、实际历史、位置和在播状态。
     const PlayQueue &q = m_controller->queue();
-    if (q.current()) {
-        s.resumeValid = true;
-        s.resumePosition = m_controller->position();
-        s.resumeWasPlaying = m_controller->isPlaying();
-        s.resumeCursor = q.cursor().value_or(0);
-        // 历史（QUuid）→ 下标：恢复时按下标重建（新 UUID 不同，靠位置对齐）
-        const QList<QueueItem> items = q.items();
-        for (const QUuid &hid : q.history())
-            for (int i = 0; i < items.size(); ++i)
-                if (items[i].id == hid) {
-                    s.resumeHistoryIndexes.append(i);
-                    break;
-                }
-        for (const QueueItem &it : items) {
-            s.resumeQueue.append(trackToken(it.track));
-            if (q.current() && it.id == q.current()->id) s.resumeTrackKey = trackToken(it.track);
-        }
+    const QueueItem *current = q.current();
+    if (!current || current->track.isCd()) return;
+    s.resumeValid = true;
+    s.resumePosition = m_controller->position();
+    s.resumeWasPlaying = m_controller->isPlaying();
+    s.resumeTrackKey = trackToken(current->track);
+    QHash<QUuid, int> indexes;
+    for (const QueueItem &item : q.items()) {
+        if (item.track.isCd()) continue;
+        indexes.insert(item.id, int(s.resumeQueue.size()));
+        s.resumeQueue.append(trackToken(item.track));
+    }
+    s.resumeCursor = indexes.value(current->id, -1);
+    for (const QUuid &id : q.history()) {
+        const auto index = indexes.constFind(id);
+        if (index != indexes.cend()) s.resumeHistoryIndexes.append(index.value());
     }
 }
 void MainWindow::writeResume() {
@@ -1484,13 +1523,60 @@ void MainWindow::mouseMoveEvent(QMouseEvent *e) {
 }
 
 void MainWindow::dropEvent(QDropEvent *e) {
+    const auto urls = e->mimeData()->urls();
     QStringList paths;
-    for (const QUrl &u : e->mimeData()->urls())
-        if (u.isLocalFile())
-            paths << u.toLocalFile();
-        else if (u.scheme() == QLatin1String("http") || u.scheme() == QLatin1String("https"))
+    for (const QUrl &u : urls) {
+        if (u.isLocalFile()) {
+            const QString path = u.toLocalFile();
+            const QFileInfo info(path);
+            if (info.suffix().compare(QLatin1String("nes"), Qt::CaseInsensitive) == 0 && !info.isDir()) {
+                if (urls.size() == 1) {
+                    openNes(info.absoluteFilePath());
+                    e->acceptProposedAction();
+                    return;
+                }
+                continue;
+            }
+            paths << path;
+        } else if (u.scheme() == QLatin1String("http") || u.scheme() == QLatin1String("https")) {
             paths << u.toString(); // 拖入电台地址也直接进列
-    loadDirOrFiles(paths);
+        }
+    }
+    if (!paths.isEmpty()) loadDirOrFiles(paths);
+}
+
+void MainWindow::openNes(const QString &path) {
+    if (!m_nesProcess) {
+        // ROM 解码和 SDL 设备放在子进程，内核故障不会中止音乐或触碰曲库。
+        m_nesProcess = new QProcess(this);
+        m_nesProcess->setProgram(QCoreApplication::applicationFilePath());
+        m_nesProcess->setStandardOutputFile(QProcess::nullDevice());
+        m_nesProcess->setStandardErrorFile(QProcess::nullDevice());
+        connect(m_nesProcess, &QProcess::started, this, [this] {
+            if (!m_pendingNesPath.isEmpty()) m_nesProcess->kill();
+        });
+        connect(m_nesProcess, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+            if (!m_pendingNesPath.isEmpty()) {
+                openNes(std::exchange(m_pendingNesPath, {}));
+            } else if (status == QProcess::CrashExit || code != 0) {
+                m_status->setText(status == QProcess::NormalExit && code == NesWindow::kRomError
+                                      ? QStringLiteral("无法打开 FC 游戏：文件损坏、过大或卡带类型不受支持")
+                                      : QStringLiteral("FC 模拟器异常结束"));
+            }
+        });
+        connect(m_nesProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+            if (error != QProcess::FailedToStart) return;
+            m_pendingNesPath.clear();
+            m_status->setText(QStringLiteral("无法启动 FC 模拟器"));
+        });
+    }
+    if (m_nesProcess->state() != QProcess::NotRunning) {
+        m_pendingNesPath = path;
+        if (m_nesProcess->state() == QProcess::Running) m_nesProcess->kill();
+        return;
+    }
+    m_nesProcess->setArguments({QStringLiteral("--fc-nes"), path});
+    m_nesProcess->start();
 }
 
 void MainWindow::openFiles() {

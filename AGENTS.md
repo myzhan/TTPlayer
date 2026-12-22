@@ -23,7 +23,7 @@
 ogg / vorbis / opus 从源码静态编译）：
 
 ```sh
-git submodule update --init --recursive --depth 1
+git submodule update --init --depth 1
 ```
 
 macOS 使用 Qt 6.8.x（含 Core5Compat）、nasm/yasm、`pkg-config` 和 FFmpeg CLI。
@@ -47,6 +47,7 @@ macOS 使用 Qt 6.8.x（含 Core5Compat）、nasm/yasm、`pkg-config` 和 FFmpeg
 | `3rd/opus` | libopus 1.6.1 | Opus 编码 / 解码 |
 | `3rd/fluidlite` | FluidLite `4a01cf1`，LGPL-2.1-or-later | MIDI 按需合成；SF3 开启、stb_vorbis 关闭，静态链接同构型 vorbisfile/vorbis/ogg |
 | `3rd/libxmp` | libxmp 4.7.4 `5d4f6aa`，MIT | 只链接 lite 静态目标，支持 MOD/XM/S3M/IT；不使用内部解包器或外部 helpers |
+| `3rd/binjnes` | Binjnes `e2f5871`，MIT | 只静态编译 FC 核心，独立进程运行；不初始化上游 GUI 和测试 ROM 子模块 |
 
 `TTPLAYER_VENDORED=ON`（默认）时 CMake 用 `add_subdirectory` 直接编 zlib / xz / libarchive /
 SDL3，不再让 `find_package` 去捞 Homebrew/apt/vcpkg 的同类库；libarchive 头直接取

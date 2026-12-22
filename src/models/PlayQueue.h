@@ -49,7 +49,7 @@ public:
 
     // —— 浏览列表删除与重新定位（都不停止当前曲）——
     /// 浏览列表删行：同键条目一并摘掉，正在播的形列外
-    void dropTracks(const QSet<QString> &keys);
+    void dropTracks(const QSet<QString> &keys, bool keepCurrent = true);
     void replaceTrack(const QString &key, const Track &track);
 
     // —— 接下来播谁 ——

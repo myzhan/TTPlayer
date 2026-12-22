@@ -26,7 +26,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
-EXTS = {".cpp", ".h", ".mm"}
+EXTS = {".c", ".cpp", ".h", ".mm"}
 # 只约束产品源码：docs/ 是证据快照，3rd/ 是第三方。
 SOURCE_DIRS = {"src"}
 PINNED = "18.1.8"
@@ -192,9 +192,9 @@ def compile_units(build_dir):
         file = Path(entry["file"]).resolve()
         # moc 产物目录是 `<target>_autogen`，rcc 产物落在 `.qt/rcc/qrc_*.cpp`；
         # 二者内嵌二进制块，clang-tidy 对它们无意义（且会崩），只看产品源码。
-        if any("autogen" in part or part == "rcc" for part in file.parts):
+        if not file.is_relative_to(ROOT / "src"):
             continue
-        if file.suffix in {".cpp", ".mm"}:
+        if file.suffix in {".c", ".cpp", ".mm"}:
             units[file] = entry.get("directory", str(ROOT))
     return units
 

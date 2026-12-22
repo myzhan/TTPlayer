@@ -1,5 +1,6 @@
 #include "LibraryStore.h"
 #include "media/FFmpeg.h"
+#include "models/Track.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -74,6 +75,7 @@ QSet<QString> knownStateKeys() {
             QStringLiteral("eqGains"),
             QStringLiteral("transparency"),
             QStringLiteral("glass"),
+            QStringLiteral("spectrumStyle"),
             QStringLiteral("windowFrame"),
             QStringLiteral("dockFrame"),
             QStringLiteral("panelFrames"),
@@ -158,7 +160,7 @@ void normalizeResume(LibraryStore::Loaded &out, const QList<QPair<QString, int>>
         const auto &entry = legacy[i];
         const bool current = out.resumeValid && i == oldCursor && !out.resumeTrackKey.isEmpty() &&
                              entry.first == out.resumeTrackKey && (entry.second == 1 || entry.second == 2);
-        if (entry.first.isEmpty() || (entry.second != 0 && !current)) {
+        if (entry.first.isEmpty() || Track::isCdKey(entry.first) || (entry.second != 0 && !current)) {
             remap.append(-1);
             continue;
         }
@@ -170,7 +172,7 @@ void normalizeResume(LibraryStore::Loaded &out, const QList<QPair<QString, int>>
     for (int index : std::as_const(out.resumeHistoryIndexes))
         if (index >= 0 && index < remap.size() && remap[index] >= 0) history.append(remap[index]);
     out.resumeHistoryIndexes = history;
-    out.resumeValid = out.resumeValid && out.resumeCursor >= 0;
+    out.resumeValid = out.resumeValid && out.resumeCursor >= 0 && !Track::isCdKey(out.resumeTrackKey);
     if (!std::isfinite(out.resumePosition) || out.resumePosition < 0) out.resumePosition = 0;
     if (!out.resumeValid) {
         out.resumeTrackKey.clear();
@@ -204,6 +206,7 @@ LibraryStore::Loaded fromJsonObject(const QJsonObject &o) {
     }
     out.transparency = o.value(QStringLiteral("transparency")).toDouble(0.15);
     out.glass = o.value(QStringLiteral("glass")).toBool(true);
+    out.spectrumStyle = spectrumStyleFromInt(o.value(QStringLiteral("spectrumStyle")).toInt());
     out.windowFrame = o.value(QStringLiteral("windowFrame")).toString();
     out.dockFrame = o.value(QStringLiteral("dockFrame")).toString();
     out.panelFrames = o.value(QStringLiteral("panelFrames")).toString();
@@ -479,6 +482,7 @@ LibraryStore::Loaded readSnapshot(QSqlDatabase &db) {
     out.eqPreGain = number("eqPreGain", 0);
     out.transparency = number("transparency", 0.15);
     out.glass = flag("glass", true);
+    out.spectrumStyle = spectrumStyleFromInt(integer("spectrumStyle", 0));
     out.windowFrame = text("windowFrame");
     out.dockFrame = text("dockFrame");
     out.panelFrames = text("panelFrames");
@@ -608,10 +612,12 @@ bool writeSetting(QSqlQuery &q, const char *key, const QString &value) {
 bool writeList(QSqlDatabase &db, const QString &list, const QStringList &keys) {
     QSqlQuery q(db);
     q.prepare(QStringLiteral("INSERT INTO v1_list_items (list, position, key) VALUES (?, ?, ?)"));
-    for (qsizetype i = 0; i < keys.size(); ++i) {
+    qint64 position = 0;
+    for (const QString &key : keys) {
+        if (Track::isCdKey(key)) continue;
         q.bindValue(0, encodeText(list));
-        q.bindValue(1, qint64(i));
-        q.bindValue(2, encodeText(keys[i]));
+        q.bindValue(1, position++);
+        q.bindValue(2, encodeText(key));
         if (!q.exec()) {
             qWarning("sqlite: list %s | %s", qPrintable(list), qPrintable(q.lastError().text()));
             return false;
@@ -628,7 +634,16 @@ bool writeMeta(QSqlDatabase &db, const QString &key, const QString &value) {
     return q.exec();
 }
 
-bool writeResume(QSqlDatabase &db, const LibraryStore::Loaded &v) {
+bool writeResume(QSqlDatabase &db, const LibraryStore::Loaded &scene) {
+    LibraryStore::Loaded v = scene;
+    if (Track::isCdKey(v.resumeTrackKey) || std::any_of(v.resumeQueue.cbegin(), v.resumeQueue.cend(), Track::isCdKey)) {
+        QList<QPair<QString, int>> entries;
+        entries.reserve(v.resumeQueue.size());
+        for (const QString &key : std::as_const(v.resumeQueue))
+            entries.append({key, 0});
+        v.resumeQueue.clear();
+        normalizeResume(v, entries);
+    }
     if (!run(db, QStringLiteral("DELETE FROM v1_resume_queue")) ||
         !run(db, QStringLiteral("DELETE FROM v1_resume_history")))
         return false;
@@ -678,6 +693,7 @@ bool writeSnapshot(QSqlDatabase &db, const LibraryStore::Loaded &v) {
         !writeSetting(setting, "eqEnabled", encodeBool(v.eqEnabled)) ||
         !writeSetting(setting, "eqPreGain", encodeDouble(v.eqPreGain)) ||
         !writeSetting(setting, "transparency", encodeDouble(v.transparency)) ||
+        !writeSetting(setting, "spectrumStyle", QString::number(int(v.spectrumStyle))) ||
         !writeSetting(setting, "glass", encodeBool(v.glass)) || !writeSetting(setting, "windowFrame", v.windowFrame) ||
         !writeSetting(setting, "dockFrame", v.dockFrame) || !writeSetting(setting, "panelFrames", v.panelFrames) ||
         !writeSetting(setting, "skinLayout", QString::number(v.skinLayout)) ||
@@ -687,7 +703,8 @@ bool writeSnapshot(QSqlDatabase &db, const LibraryStore::Loaded &v) {
         !writeSetting(setting, "replayGainMode", QString::number(v.replayGainMode)) ||
         !writeSetting(setting, "replayGainPreamp", encodeDouble(v.replayGainPreamp)) ||
         !writeSetting(setting, "replayGainPeakLimit", encodeBool(v.replayGainPeakLimit)) ||
-        !writeSetting(setting, "viewListID", v.viewListID) ||
+        !writeSetting(setting, "viewListID",
+                      v.viewListID.startsWith(QLatin1String("@cd:")) ? QStringLiteral("main") : v.viewListID) ||
         !writeSetting(setting, "gaplessPlay", encodeBool(v.gaplessPlay)) ||
         !writeSetting(setting, "sleepFade", encodeBool(v.sleepFade)) ||
         !writeSetting(setting, "outputDeviceUID", v.outputDeviceUID) ||
@@ -718,6 +735,7 @@ bool writeSnapshot(QSqlDatabase &db, const LibraryStore::Loaded &v) {
         edit.prepare(QStringLiteral("INSERT INTO v1_track_edits (key, title, artist, album, extra)"
                                     " VALUES (?, ?, ?, ?, ?)"));
         for (auto it = v.trackEdits.constBegin(); it != v.trackEdits.constEnd(); ++it) {
+            if (Track::isCdKey(it.key())) continue;
             const QJsonObject obj = it.value().toObject();
             QJsonObject extra = obj;
             extra.remove(QStringLiteral("title"));
@@ -744,10 +762,12 @@ bool writeSnapshot(QSqlDatabase &db, const LibraryStore::Loaded &v) {
             QSqlQuery item(db);
             item.prepare(QStringLiteral("INSERT INTO v1_playlist_items (playlist_id, position, key)"
                                         " VALUES (?, ?, ?)"));
-            for (qsizetype k = 0; k < p.keys.size(); ++k) {
+            qint64 position = 0;
+            for (const QString &key : p.keys) {
+                if (Track::isCdKey(key)) continue;
                 item.bindValue(0, encodeText(p.id));
-                item.bindValue(1, qint64(k));
-                item.bindValue(2, encodeText(p.keys[k]));
+                item.bindValue(1, position++);
+                item.bindValue(2, encodeText(key));
                 if (!item.exec()) return false;
             }
         }
@@ -756,6 +776,7 @@ bool writeSnapshot(QSqlDatabase &db, const LibraryStore::Loaded &v) {
         QSqlQuery q(db);
         q.prepare(QStringLiteral("INSERT INTO v1_lyric_shifts (key, seconds) VALUES (?, ?)"));
         for (auto it = v.lyricShifts.constBegin(); it != v.lyricShifts.constEnd(); ++it) {
+            if (Track::isCdKey(it.key())) continue;
             q.bindValue(0, encodeText(it.key()));
             q.bindValue(1, it.value());
             if (!q.exec()) return false;

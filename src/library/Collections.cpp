@@ -18,9 +18,10 @@ void nameRadio(Track &t, const RadioStations &radio) {
 
 void Collections::setAllTracks(const QList<Track> &tracks) {
     m_all = tracks;
+    m_all.removeIf([](const Track &track) { return track.isNull() || Track::isCdKey(track.url().toString()); });
     if (!m_defaultRestored) {
         m_defaultKeys.clear();
-        for (const Track &track : tracks)
+        for (const Track &track : std::as_const(m_all))
             if (!m_defaultKeys.contains(track.identityKey())) m_defaultKeys << track.identityKey();
     }
     m_byKey.clear();
@@ -35,6 +36,7 @@ void Collections::setAllTracks(const QList<Track> &tracks) {
 
 void Collections::registerTracks(const QList<Track> &tracks, bool addToDefault) {
     for (Track t : tracks) {
+        if (t.isNull() || Track::isCdKey(t.url().toString())) continue;
         applyEdit(t);
         nameRadio(t, m_radio);
         const QString key = t.identityKey();
@@ -67,7 +69,7 @@ void Collections::removeSearchHits(const QSet<QString> &keys) {
 }
 
 bool Collections::removeTrackFromView(const QString &viewId, const QString &key) {
-    if (key.isEmpty()) return false;
+    if (key.isEmpty() || Track::isCdKey(key) || isCdView(viewId)) return false;
     if (viewId == kAllViewId) {
         const bool changed = m_defaultKeys.removeAll(key) > 0;
         if (changed && !m_libraryKeys.contains(key)) {
@@ -195,7 +197,7 @@ Track Collections::trackForKey(const QString &key) const {
 
 // 唯一入口解析器：四种形态各自重建带完整身份的 Track（不探解码，只恢复 URL/cue 字段/台名）。
 Track Collections::resolveToken(const QString &key) {
-    if (key.isEmpty()) return Track();
+    if (key.isEmpty() || Track::isCdKey(key)) return {};
 
     // CUE 分轨：`<sheet 本地路径>#track=N`
     const int h = key.indexOf(QLatin1Char('#'));
@@ -239,10 +241,15 @@ bool Collections::isFavorite(const QString &key) const {
     return m_fav.contains(key);
 }
 
+void Collections::setLibraryKeys(const QSet<QString> &keys) {
+    m_libraryKeys = keys;
+    m_libraryKeys.removeIf(Track::isCdKey);
+}
+
 void Collections::replaceLibrary(const QList<Track> &tracks) {
     QSet<QString> fresh;
     for (const Track &track : tracks)
-        fresh.insert(track.identityKey());
+        if (!track.isNull() && !Track::isCdKey(track.url().toString())) fresh.insert(track.identityKey());
     const QSet<QString> stale = m_libraryKeys - fresh;
     m_libraryKeys = fresh;
     for (const QString &key : stale) {
@@ -256,7 +263,9 @@ void Collections::replaceLibrary(const QList<Track> &tracks) {
 }
 
 bool Collections::replaceKey(const QString &oldKey, const Track &replacement) {
-    if (replacement.isNull() || oldKey.isEmpty()) return false;
+    if (replacement.isNull() || oldKey.isEmpty() || Track::isCdKey(oldKey) ||
+        Track::isCdKey(replacement.url().toString()))
+        return false;
     const QString key = replacement.identityKey();
     if (key != oldKey && m_byKey.contains(key)) return false;
     if (oldKey != key && m_edits.contains(oldKey)) m_edits.insert(key, m_edits.take(oldKey));
@@ -284,6 +293,7 @@ bool Collections::replaceKey(const QString &oldKey, const Track &replacement) {
 }
 
 bool Collections::toggleFavorite(const QString &key) {
+    if (Track::isCdKey(key)) return false;
     const int i = m_fav.indexOf(key);
     if (i >= 0) {
         m_fav.removeAt(i);
@@ -323,7 +333,7 @@ void Collections::editTrack(const QString &key, const QString &title, const QStr
 
 // 「最近的挤到最前，多余的从尾巴剪掉」——两份历史档案同一条规矩
 static void touchKey(const QString &key, QStringList &list, int limit) {
-    if (key.isEmpty()) return;
+    if (key.isEmpty() || Track::isCdKey(key)) return;
     list.removeAll(key);
     list.prepend(key);
     while (list.size() > limit)
@@ -361,7 +371,28 @@ int Collections::updateRadioAddress(const QString &oldKey, const QString &newKey
     return n;
 }
 
+void Collections::setCdDiscs(const QList<Cd::Disc> &discs) {
+    QMap<QString, CdPage> pages;
+    QStringList order;
+    for (const auto &disc : discs) {
+        if (disc.generation == 0 || disc.tracks.isEmpty()) continue;
+        const QString id = QStringLiteral("@cd:%1").arg(disc.generation);
+        auto page = m_cdPages.value(id);
+        page.label = disc.device.label;
+        if (page.tracks.isEmpty()) {
+            for (const auto &range : disc.tracks)
+                page.tracks.append(Track::fromCd({disc.device.id, disc.generation, range.number},
+                                                 double(range.end - range.start) / Cd::kSectorsPerSecond));
+        }
+        pages.insert(id, page);
+        order.append(id);
+    }
+    m_cdPages = std::move(pages);
+    m_cdOrder = std::move(order);
+}
+
 QList<Track> Collections::tracksOf(const QString &viewId) const {
+    if (isCdView(viewId)) return m_cdPages.value(viewId).tracks;
     if (viewId == kAllViewId) {
         QList<Track> result;
         for (const QString &key : m_defaultKeys)
@@ -433,6 +464,8 @@ QList<QPair<QString, QString>> Collections::viewList() const {
     out.append({kLibraryViewId, QStringLiteral("媒体库")});
     out.append({kRecentViewId, QStringLiteral("最近播放")});
     out.append({kFavViewId, QStringLiteral("我的收藏")});
+    for (const auto &id : m_cdOrder)
+        out.append({id, m_cdPages.value(id).label});
     for (const UserPlaylist &p : m_lists.items())
         out.append({p.id, p.name});
     // 电台相关入口统一置于末尾，固定入口与自建分类各自保持原有顺序。
@@ -445,7 +478,7 @@ QList<QPair<QString, QString>> Collections::viewList() const {
 }
 
 QString Collections::emptyHintFor(const QString &viewId) {
-    if (viewId == kAllViewId) return QString(); // [默认] 保持原版，空着什么都不画
+    if (viewId == kAllViewId || isCdView(viewId)) return {};
     if (viewId == kLibraryViewId) return QStringLiteral("菜单「媒体库」→ 添加音乐目录，扫到的歌就在这一页");
     if (viewId == kRadioViewId) return QStringLiteral("左栏右键 → 添加 → 添加网络电台，或拖入带 http 行的 m3u");
     if (viewId == kRecentRadioViewId) return QStringLiteral("还没有听过的台");
@@ -487,7 +520,8 @@ QStringList Collections::pagesOf(const QString &key) const {
 void Collections::loadFrom(const LibraryStore::Loaded &s) {
     m_defaultRestored = s.hasDefaultKeys;
     m_defaultKeys = s.defaultKeys;
-    m_libraryKeys = QSet<QString>(s.libraryKeys.cbegin(), s.libraryKeys.cend());
+    m_defaultKeys.removeIf(Track::isCdKey);
+    setLibraryKeys(QSet<QString>(s.libraryKeys.cbegin(), s.libraryKeys.cend()));
     m_lists.restore(s.userLists);
     m_edits = s.trackEdits;
     m_radio.restore(s.radioAliases, s.radioCategories, s.radioAssignments);
@@ -496,7 +530,7 @@ void Collections::loadFrom(const LibraryStore::Loaded &s) {
         QStringList out;
         QSet<QString> seen;
         for (const QString &k : in)
-            if (!k.isEmpty() && !seen.contains(k)) {
+            if (!k.isEmpty() && !Track::isCdKey(k) && !seen.contains(k)) {
                 seen.insert(k);
                 out.append(k);
             }

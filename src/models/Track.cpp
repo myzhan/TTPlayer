@@ -26,6 +26,26 @@ Track Track::fromRadio(const QUrl &url) {
     return t;
 }
 
+Track Track::fromCd(CdTrackIdentity identity, double duration) {
+    if (identity.deviceId.isEmpty() || identity.generation == 0 || identity.number < 1 || identity.number > 99)
+        return {};
+    QUrl url;
+    url.setScheme(QStringLiteral("cdda"));
+    const auto device =
+        identity.deviceId.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+    url.setPath(
+        QStringLiteral("/%1/%2/%3").arg(QString::fromLatin1(device)).arg(identity.generation).arg(identity.number));
+    Track track(url);
+    track.d->title = QStringLiteral("音轨 %1").arg(identity.number, 2, 10, QLatin1Char('0'));
+    track.d->cd = std::move(identity);
+    track.d->duration = duration;
+    track.d->sampleRate = 44100;
+    track.d->channels = 2;
+    track.d->bitRateKbps = 1411;
+    track.d->formatName = QStringLiteral("CD 音频");
+    return track;
+}
+
 Track Track::fromCueSegment(const QUrl &fileUrl, int number, const QUrl &sheetUrl, double start, double nextStart) {
     Track t(fileUrl);
     t.d->cueNumber = number;
@@ -103,6 +123,7 @@ bool Track::isRadio() const {
 }
 
 QString Track::fileName() const {
+    if (isCd()) return title();
     if (isRadio()) return d->title; // 电台没有文件名，标题就是 host/尾段
     return QFileInfo(d->url.toLocalFile()).completeBaseName();
 }
@@ -112,11 +133,12 @@ QString Track::fileExtension() const {
 }
 
 int64_t Track::fileSize() const {
-    if (isRadio()) return 0; // 广播地址不是本地资源
+    if (isCd() || isRadio()) return 0; // 广播地址不是本地资源
     return QFileInfo(d->url.toLocalFile()).size();
 }
 
 QString Track::filterFormat() const {
+    if (isCd()) return QStringLiteral("CD 音频");
     if (isRadio()) return QStringLiteral("电台");
     // 归档条目：外层是 .zip，把「ZIP」当音频格式没意义 → 按条目自己的后缀算
     const QString frag = d->url.fragment(QUrl::FullyDecoded);
@@ -133,7 +155,7 @@ QString Track::filterFormat() const {
 QString Track::identityKey() const {
     // 电台必须用完整地址：两个台可能都叫 /stream，只看 path 会互相顶掉。
     // 归档条目（后续接 Archive 层）：path 只到外层归档文件，必须带 fragment。
-    if (isRadio()) return d->url.toString();
+    if (isCd() || isRadio()) return d->url.toString();
     if (d->cueNumber > 0) return d->cueSheetUrl.toLocalFile() + QStringLiteral("#track=%1").arg(d->cueNumber);
     // 归档条目：path 只到外层归档文件，同档多条目必须靠 fragment 区分
     if (d->url.hasFragment()) return d->url.toString();

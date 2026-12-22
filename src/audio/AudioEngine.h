@@ -110,6 +110,7 @@ public:
 
     /// 自然播完（EOF 且非 stop）回调，主线程触发；Qt::QueuedConnection 槽
     std::function<void()> onFinished;
+    std::function<void(const QString &)> onInputError;
 
 private:
     friend class RegressionTests;

@@ -14,6 +14,7 @@
 #include "models/PlayQueue.h"
 #include "models/ReplayGain.h"
 #include "media/Lyric.h"
+#include "media/cd/CdStream.h"
 #include "audio/AudioEngine.h"
 #include "audio/RadioQuality.h"
 #include "Clock.h"
@@ -50,6 +51,7 @@ public:
     // 浏览列表（当前页）：双击建立播放上下文
     const QList<Track> &tracks() const { return m_tracks; }
     void setTracks(const QList<Track> &tracks);
+    void setCdDiscs(const QList<Cd::Disc> &discs);
     void replaceTrackReferences(const QHash<QString, Track> &replacements);
 
     PlayQueue &queue() { return m_queue; }
@@ -144,6 +146,7 @@ public:
 signals:
     void trackChanged();
     void playbackStateChanged();
+    void inputFailed(const QString &problem);
     void positionTicked(double pos, double duration);
     void listChanged();
     void modeChanged();
@@ -163,8 +166,10 @@ private:
 
     void loadLyricForCurrent(); // 换曲时优先读内嵌缓存，无则找外置 .lrc
     void schedulePrefetch();    // 无缝：在当前曲已排进设备后预取下一曲解码器
-    static std::unique_ptr<Decoder>
-    openDecoderFor(const Track &track, std::shared_ptr<std::atomic<bool>> cancel = {}); // 文件/归档/电台统一开流
+    static std::unique_ptr<Decoder> openDecoderFor(const Track &track, std::shared_ptr<std::atomic<bool>> cancel = {},
+                                                   const Cd::Disc &disc = {}, QString *error = nullptr);
+    Cd::Disc discFor(const Track &track) const;
+    void failInput(const QString &problem);
 
     void refreshPrefetch(); // 基础播放上下文改变后重算预取。
 
@@ -184,6 +189,7 @@ private:
     AudioEnginePtr m_engine;
     PlayQueue m_queue;
     QList<Track> m_tracks;
+    QList<Cd::Disc> m_cdDiscs;
     PlayMode m_mode = PlayMode::Order;
     QTimer m_tick; // 250ms 位置回显
     double m_positionCache = 0;

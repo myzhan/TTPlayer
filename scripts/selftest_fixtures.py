@@ -311,12 +311,16 @@ def generate(folder: Path, matrix: bool, lyrics: bool = False, sequenced: bool =
                 ("layer2.mp2", "mp2", "mp2"), ("core.dts", "dca", "dts"),
                 ("dolby.ac3", "ac3", "ac3"), ("dolby.eac3", "eac3", "eac3"),
                 ("lossless.mlp", "mlp", "mlp"), ("lossless.thd", "truehd", "truehd"),
+                ("ima.wav", "adpcm_ima_wav", "wav"), ("ms.wav", "adpcm_ms", "wav"),
+                ("realaudio.rm", "real_144", "rm"),
                 ("surround.wav", "pcm_s24le", "wav"), ("hires.wav", "pcm_s24le", "wav")]
     for name, codec, container in variants:
         if name == "surround.wav":
             extra = ["-ac", "6", "-ar", "48000"]
         elif name == "hires.wav":
             extra = ["-ar", "96000"]
+        elif codec == "real_144":
+            extra = ["-ar", "8000", "-ac", "1", "-t", "2"]
         else:
             extra = []
         if codec in {"vorbis", "dca", "mlp", "truehd"}:
@@ -326,14 +330,51 @@ def generate(folder: Path, matrix: bool, lyrics: bool = False, sequenced: bool =
         if not encode(target / name, codec, container, extra):
             raise RuntimeError("required fixture encoder unavailable: " + name)
 
-    # 系统 CLI 不一定带 AMR 编码器；失败产物不留在真实解码矩阵里。
+    # 旧式 .ra v3 封装，与上面的 RM 容器分别覆盖；码流仍由独立的 CLI 编码。
+    raw_ra = subprocess.run([encoder, "-nostdin", "-v", "error", "-i", str(folder / "demo01.wav"),
+                             "-t", "2", "-ar", "8000", "-ac", "1", "-c:a", "real_144",
+                             "-map", "0:a", "-f", "data", "-"], check=True, capture_output=True).stdout
+    ra_header = bytes(8) + struct.pack(">H", 10800) + bytes(8)  # 14.4 kbit/s，空元数据
+    (target / "realaudio.ra").write_bytes(b".ra\xfd" + struct.pack(">HH", 3, len(ra_header)) + ra_header + raw_ra)
+
+    # EA3 中的未加密静音帧：ATRAC3 双声道各一个空 sound unit，ATRAC3+ 使用静音标记。
+    ea3 = b"EA3\0\0\x60\xff\xff" + bytes(24)
+    atrac3 = (b"\xa0" + bytes(95)) * 2
+    # 起始位、双声道标识、一个量化单元、静音标记、空编码数据、结束标记和填充。
+    atrac_plus = int("0" "01" "00000" "1" + "0" * 18 + "11" + "000", 2).to_bytes(4, "big") + bytes(188)
+    (target / "atrac3.oma").write_bytes(ea3 + struct.pack(">I", (1 << 13) | 24) + bytes(60) + atrac3 * 88)
+    (target / "atrac3plus.aa3").write_bytes(
+        ea3 + struct.pack(">I", (1 << 24) | (1 << 13) | (2 << 10) | 23) + bytes(60) + atrac_plus * 44)
+
+    # 带真实视频流的容器；不依赖产品能解视频。负例不放进正向导入矩阵。
+    video_input = [encoder, "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=s=64x48:r=25"]
+    audio_input = ["-i", str(folder / "demo01.wav")]
+    video = ["-map", "0:v", "-c:v", "mpeg2video", "-t", "3"]
+    for name, container, audio in (
+        ("audio.avi", "avi", ["-map", "1:a", "-map", "1:a", "-c:a:0", "adpcm_yamaha", "-c:a:1", "mp2"]),
+        ("audio.ts", "mpegts", ["-map", "1:a", "-c:a", "aac"]),
+        ("audio.m2ts", "mpegts", ["-map", "1:a", "-c:a", "pcm_bluray", "-ar", "48000", "-mpegts_m2ts_mode", "1"]),
+    ):
+        subprocess.run(video_input + audio_input + video + audio + ["-f", container, str(target / name)], check=True)
+    negatives = folder / "formats-negative"
+    negatives.mkdir(exist_ok=True)
+    subprocess.run(video_input + video + [str(negatives / "no-audio.avi")], check=True)
+    subprocess.run(video_input + audio_input + video + ["-map", "1:a", "-c:a", "adpcm_yamaha",
+                   str(negatives / "unsupported-audio.avi")], check=True)
+
+    # Speex 和 AMR 依赖系统 CLI 的可选编码器；产品解码不依赖这些外部库。
+    speex = target / "voice.spx"
+    if not encode(speex, "libspeex", "ogg", ["-ar", "16000", "-ac", "1", "-t", "2"]):
+        speex.unlink(missing_ok=True)
+        skipped.append("Speex: fixture encoder unavailable; registration only")
     amr = target / "speech.amr"
     if not encode(amr, "libopencore_amrnb", "amr", ["-ar", "8000", "-ac", "1", "-t", "2"]):
         amr.unlink(missing_ok=True)
         skipped.append("AMR-NB: fixture encoder unavailable")
     # FFmpeg 没有这些编码器：只验注册能力，不冒充真实文件解码覆盖。
     for name in ("WMA Pro", "WMA Lossless", "WMA Voice", "DTS-HD", "Musepack SV7", "Musepack SV8",
-                 "TAK", "Shorten", "MP1", "AMR-WB"):
+                 "TAK", "Shorten", "MP1", "AMR-WB", "ATRAC3 AL", "ATRAC3+ AL",
+                 "RealAudio 28.8", "RealAudio Cook", "RealAudio SIPR"):
         skipped.append(name + ": fixture encoder unavailable; registration only")
     (folder / "fixture-skips.json").write_text(json.dumps(skipped))
 

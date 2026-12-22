@@ -25,8 +25,10 @@ std::unique_ptr<Decoder> Decoder::openStream(std::shared_ptr<StreamSource> src, 
     if (error) error->clear();
     std::unique_ptr<Decoder> d(new Decoder());
     d->m_externalCancel = std::move(cancel);
-    if (!d->initStream(std::move(src))) {
-        if (error) *error = d->m_error;
+    const bool opened = d->initStream(src);
+    const QString ioError = src ? src->ioError() : QString();
+    if (!opened || !ioError.isEmpty()) {
+        if (error) *error = ioError.isEmpty() ? d->m_error : ioError;
         if (!displayName.isEmpty()) qWarning("[decoder] open stream failed: %s", displayName.toUtf8().constData());
         d.reset();
     }
@@ -162,9 +164,10 @@ bool Decoder::finishInit() {
     // 下游按小写键查找；avformat 已把 Vorbis comment / ID3 TXXX / MP4 ilst 归一到这一份 dict
     for (const AVDictionaryEntry *e = nullptr; (e = av_dict_get(m_fmt->metadata, "", e, AV_DICT_IGNORE_SUFFIX));)
         m_tags.insert(QString::fromUtf8(e->key).toLower(), QString::fromUtf8(e->value));
-    const int32_t idx = av_find_best_stream(m_fmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
-    if (idx < 0 || !m_fmt->streams[idx]) {
-        m_error = QStringLiteral("没有音频流");
+    const AVCodec *dec = nullptr;
+    const int32_t idx = av_find_best_stream(m_fmt, AVMEDIA_TYPE_AUDIO, -1, -1, &dec, 0);
+    if (idx < 0) {
+        m_error = idx == AVERROR_DECODER_NOT_FOUND ? QStringLiteral("无解码器") : QStringLiteral("没有音频流");
         cleanup();
         return false;
     }
@@ -175,12 +178,6 @@ bool Decoder::finishInit() {
         m_tags.insert(QString::fromUtf8(entry->key).toLower(), QString::fromUtf8(entry->value));
     m_timeBase = st->time_base;
     const AVCodecParameters *par = st->codecpar;
-    const AVCodec *dec = avcodec_find_decoder(par->codec_id);
-    if (!dec) {
-        m_error = QStringLiteral("无解码器");
-        cleanup();
-        return false;
-    }
     m_cc = avcodec_alloc_context3(dec);
     if (!m_cc || avcodec_parameters_to_context(m_cc, par) < 0) {
         m_error = QStringLiteral("参数复制失败");

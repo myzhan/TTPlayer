@@ -71,7 +71,7 @@ void PlayQueue::markPlayed(const QUuid &id) {
     if (m_history.isEmpty() || m_history.last() != id) m_history.append(id);
 }
 
-void PlayQueue::dropTracks(const QSet<QString> &keys) {
+void PlayQueue::dropTracks(const QSet<QString> &keys, bool keepCurrent) {
     if (keys.isEmpty()) return;
     invalidatePick();
     const QueueItem *cur = current();
@@ -81,10 +81,13 @@ void PlayQueue::dropTracks(const QSet<QString> &keys) {
     for (int i = m_items.size() - 1; i >= 0; --i) {
         // 正在播的那条形列外：删行不打断音频、不跳曲
         if (keys.contains(m_items[i].track.identityKey()) &&
-            !(hasCur && m_items[i].id == curID && m_items[i].track.identityKey() == curKey))
+            !(keepCurrent && hasCur && m_items[i].id == curID && m_items[i].track.identityKey() == curKey))
             m_items.removeAt(i);
     }
-    if (hasCur) m_cursor = indexOf(curID);
+    if (hasCur) {
+        const int index = indexOf(curID);
+        m_cursor = index >= 0 ? std::optional<int>(index) : std::nullopt;
+    }
     pruneHistory();
 }
 

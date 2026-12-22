@@ -26,6 +26,12 @@ SpectrumView::SpectrumView(AudioEnginePtr engine, QWidget *parent) : QWidget(par
     connect(&GlassNotifier::instance(), &GlassNotifier::changed, this, [this] { update(); });
 }
 
+void SpectrumView::setSpectrumStyle(SpectrumStyle style) {
+    if (m_style == style) return;
+    m_style = style;
+    update();
+}
+
 void SpectrumView::hideEvent(QHideEvent *e) {
     m_timer.stop();
     m_engine->setSpectrumEnabled(false);
@@ -42,6 +48,7 @@ QRect SpectrumView::advanceFrame() {
     const qreal dpr = devicePixelRatioF();
     const qreal barWidth = (width() + 1.0) / next.size() - 1.0;
     QRect dirty;
+    bool bandsChanged = false;
     // The base of each bar and its gradient are fixed. Only the moving upper
     // edge and peak cap need their old and new pixels repainted.
     auto mark = [&](int band, qreal from, qreal to, qreal thickness) {
@@ -63,12 +70,16 @@ QRect SpectrumView::advanceFrame() {
                                 ? target
                                 : previous + (target - previous) * (target > previous ? 0.42f : 0.16f);
         const float peak = std::max(value, m_peaks[i] - 0.018f);
-        mark(int(i), height() - height() * previous, height() - height() * value, 0);
-        mark(int(i), height() - height() * m_peaks[i], height() - height() * peak, 1.5);
+        if (m_style == SpectrumStyle::Bars || m_style == SpectrumStyle::Segments) {
+            mark(int(i), height() - height() * previous, height() - height() * value, 0);
+            mark(int(i), height() - height() * m_peaks[i], height() - height() * peak, 1.5);
+        } else {
+            bandsChanged |= previous != value;
+        }
         m_bands[i] = value;
         m_peaks[i] = peak;
     }
-    return dirty;
+    return bandsChanged ? rect() : dirty;
 }
 
 void SpectrumView::paintEvent(QPaintEvent *) {
@@ -93,6 +104,38 @@ void SpectrumView::paintEvent(QPaintEvent *) {
     grad.setColorAt(0.0, Theme::spectrumBottom);
     grad.setColorAt(1.0, Theme::spectrumTop);
 
+    if (m_style == SpectrumStyle::Curve) {
+        p.setRenderHint(QPainter::Antialiasing);
+        QPainterPath curve;
+        for (int i = 0; i < n; ++i) {
+            const QPointF point(r.width() * i / (n - 1), r.bottom() - m_bands[i] * r.height());
+            if (i == 0)
+                curve.moveTo(point);
+            else
+                curve.lineTo(point);
+        }
+        QPainterPath area = curve;
+        area.lineTo(r.bottomRight());
+        area.lineTo(r.bottomLeft());
+        area.closeSubpath();
+        p.fillPath(area, grad);
+        p.strokePath(curve, QPen(Theme::spectrumPeak, 1.25));
+        return;
+    }
+
+    const qreal columnWidth = std::max<qreal>(barW, 0.5);
+    if (m_style == SpectrumStyle::Mirror) {
+        QPainterPath mirrored;
+        for (int i = 0; i < n; ++i) {
+            const qreal h = m_bands[i] * r.height();
+            mirrored.addRect(QRectF(i * (barW + gap), r.center().y() - h / 2, columnWidth, h));
+        }
+        grad.setColorAt(0.0, Theme::spectrumTop);
+        grad.setColorAt(0.5, Theme::spectrumBottom);
+        p.fillPath(mirrored, grad);
+        return;
+    }
+
     // 所有柱子合成一条路径裁一次
     QPainterPath bars;
     for (int i = 0; i < n; ++i) {
@@ -101,7 +144,18 @@ void SpectrumView::paintEvent(QPaintEvent *) {
         const qreal x = i * (barW + gap);
         bars.addRect(QRectF(x, r.bottom() - h, barW, h));
     }
-    p.fillPath(bars, grad);
+    if (m_style == SpectrumStyle::Segments) {
+        QPainterPath rows;
+        const qreal pitch = r.height() / 10;
+        for (int i = 0; i < 10; ++i)
+            rows.addRect(QRectF(r.left(), i * pitch, r.width(), pitch * 0.72));
+        p.save();
+        p.setClipPath(rows, Qt::IntersectClip);
+        p.fillPath(bars, grad);
+        p.restore();
+    } else {
+        p.fillPath(bars, grad);
+    }
 
     // 柱尖高光一次填充
     p.setPen(Qt::NoPen);

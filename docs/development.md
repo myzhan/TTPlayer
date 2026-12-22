@@ -7,7 +7,7 @@
 
 - 产品代码在 `src/`，构建入口是仓库根的 `CMakeLists.txt`，语言标准由顶层固定为 C++20。
 - 第三方依赖以 git submodule 冻结在 `3rd/`，默认从源码静态编译，不依赖系统包：
-  `ffmpeg`、`zlib`、`xz`(liblzma)、`libarchive`、`bzip2`、`sdl3`、`ogg`、`vorbis`、`opus`、`lame`、`fluidlite`、`libxmp`。
+  `ffmpeg`、`zlib`、`xz`(liblzma)、`libarchive`、`bzip2`、`sdl3`、`ogg`、`vorbis`、`opus`、`lame`、`fluidlite`、`libxmp`、`binjnes`。
 - 两个脚本产物目录不入仓：
   - `3rd/ffmpeg-build/`：`scripts/build_ffmpeg*.sh` 编出的静态 FFmpeg（含 `lib/`、`include/`）。
   - `3rd/codec-build/`：`scripts/codec_deps.sh` 编出的 mp3 / vorbis / opus 静态库。
@@ -34,7 +34,7 @@
 
 ```sh
 git clone <repo> && cd TTPlayer
-git submodule update --init --recursive --depth 1
+git submodule update --init --depth 1
 ```
 
 `bzip2` 必须保留：libarchive 找不到内置 bzlib 时会退回外部 `bzip2 -d` 程序过滤器，

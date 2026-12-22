@@ -43,7 +43,7 @@ codec_require_sources() {
     local name
     for name in "${CODEC_SOURCES[@]}"; do
         if [[ ! -d "$CODEC_3RD/$name" || -z "$(ls -A "$CODEC_3RD/$name" 2>/dev/null)" ]]; then
-            echo "错误：3rd/$name 不存在或未初始化子模块（git submodule update --init --recursive --depth 1）" >&2
+            echo "错误：3rd/$name 不存在或未初始化子模块（git submodule update --init --depth 1）" >&2
             return 1
         fi
     done

@@ -205,8 +205,8 @@ QRect PlaylistView::favoriteRect(int row) const {
 }
 
 bool PlaylistView::favoriteHit(const QPoint &pos, int row) const {
-    return m_collections && row >= 0 && row < m_tracks.size() && viewport()->rect().contains(pos) &&
-           favoriteRect(row).contains(pos);
+    return m_collections && row >= 0 && row < m_tracks.size() && !m_tracks[row].isCd() &&
+           viewport()->rect().contains(pos) && favoriteRect(row).contains(pos);
 }
 
 void PlaylistView::paintEvent(QPaintEvent *) {
@@ -263,12 +263,13 @@ void PlaylistView::paintEvent(QPaintEvent *) {
         QFont nameFont = isCurrent ? Fonts::title : Fonts::small;
         p.setFont(nameFont);
         p.setPen(isCurrent ? Theme::inkOnGlassAccent : Theme::inkOnGlass);
-        const int nameRight = m_collections ? qMin(durX - kFavoriteW, favoriteRect(row).left()) : durX;
+        const bool canFavorite = m_collections && !t.isCd();
+        const int nameRight = canFavorite ? qMin(durX - kFavoriteW, favoriteRect(row).left()) : durX;
         QRectF nameRect(12, top, qMax(0, nameRight - 12 - 4), kRowH);
         p.drawText(nameRect, Qt::AlignVCenter | Qt::AlignLeft | Qt::TextShowMnemonic,
                    p.fontMetrics().elidedText(name, Qt::ElideMiddle, int(nameRect.width())));
 
-        if (m_collections) {
+        if (canFavorite) {
             const bool favorite = m_collections->isFavorite(t.identityKey());
             Skin::drawGlyph(&p, favorite ? Skin::Glyph::HeartFilled : Skin::Glyph::HeartOutline, favoriteGlyphRect(row),
                             favorite ? Theme::inkOnGlassAccent : Theme::inkOnGlassSoft, 1.0);
@@ -446,7 +447,8 @@ void PlaylistView::selectAllRows() {
 // Delete/退格：对整段选区发起「从列表移除」（上层按页语义分流）；Ctrl/Cmd+A 全选。
 void PlaylistView::keyPressEvent(QKeyEvent *event) {
     if (event->matches(QKeySequence::Delete) || event->key() == Qt::Key_Backspace) {
-        if (!m_selection.isEmpty()) emit removeRequested(selectedRows());
+        if (!m_selection.isEmpty() && (!m_collections || !Collections::isCdView(m_collections->viewId())))
+            emit removeRequested(selectedRows());
         return;
     }
     if (event->matches(QKeySequence::SelectAll)) {
@@ -458,7 +460,8 @@ void PlaylistView::keyPressEvent(QKeyEvent *event) {
 
 void PlaylistView::mouseDoubleClickEvent(QMouseEvent *event) {
     const int row = rowAtPos(event->pos());
-    const bool heart = m_collections && viewport()->rect().contains(event->pos()) &&
+    const bool cd = row >= 0 && m_tracks[row].isCd();
+    const bool heart = !cd && m_collections && viewport()->rect().contains(event->pos()) &&
                        (favoriteHit(event->pos(), row) || m_favoriteClickRect.contains(event->pos()));
     if (heart) {
         m_ignoreFavoriteRelease = true;
@@ -514,6 +517,7 @@ void PlaylistView::buildContextMenu(QMenu &menu, int row) {
     for (int r : rows)
         picked << m_tracks[r];
     const Track t = m_tracks[row];
+    if (t.isCd()) return;
 
     // 电台元数据合成一个「编辑…」：显示名 + 地址同一张表单；保存时地址变了走
     // replace URL 通道，仅元数据变走别名通道（上层分派）。本地/CUE/归档仍只读。

@@ -26,6 +26,7 @@
 #include "ui/EqWindow.h"
 #include "ui/LyricWindow.h"
 #include "ui/MainWindow.h"
+#include "ui/NesWindow.h"
 #include "ui/PlaylistView.h"
 #include "ui/PlaylistWindow.h"
 #include "ui/PropertyWindow.h"
@@ -1521,6 +1522,14 @@ int main(int argc, char *argv[]) {
     app.setWindowIcon(AppIcon::icon());
     // 跨平台视觉一致的地基：强制 Fusion + 固定 palette + 默认字体（必须在建窗之前）。
     Theme::applyAppStyle(&app);
+    const auto arguments = app.arguments();
+    if (arguments.size() == 3 && arguments[1] == QLatin1String("--fc-nes")) {
+        NesWindow window(arguments[2]);
+        if (!window.loaded()) return NesWindow::kRomError;
+        window.show();
+        window.activateWindow();
+        return app.exec();
+    }
     if (argc == 2 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--dump-formats")) {
         QTextStream out(stdout);
         auto extensions = ff::playableExtensions().values();

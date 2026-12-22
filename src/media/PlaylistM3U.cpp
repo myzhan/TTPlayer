@@ -27,6 +27,7 @@ bool exportKeys(const QStringList &keys, const QHash<QString, QString> &names, c
                 const QString &path) {
     QString text = QStringLiteral("#EXTM3U\n") + marker + QChar('\n') + compatibilityNote + QChar('\n');
     for (const QString &key : keys) {
+        if (Track::isCdKey(key)) return false;
         const QString name = names.value(key);
         const double dur = durations.value(key, 0.0);
         text += QStringLiteral("#EXTINF:%1,%2\n").arg(dur > 0 ? qRound(dur) : -1).arg(name);

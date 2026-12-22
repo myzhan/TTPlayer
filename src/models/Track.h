@@ -15,9 +15,16 @@
 #include <cstdint>
 #include <optional>
 
+struct CdTrackIdentity {
+    QString deviceId;
+    uint64_t generation = 0;
+    int number = 0;
+};
+
 struct TrackData {
     QUuid id;
     QUrl url;
+    CdTrackIdentity cd;
 
     // 元数据（异步解析后填充；跨线程读写用 mutex 保护，UI 只在主线程取快照）
     QString title;
@@ -47,6 +54,7 @@ public:
     Track() = default;
     explicit Track(const QUrl &url);
     static Track fromRadio(const QUrl &url);
+    static Track fromCd(CdTrackIdentity identity, double duration);
     static Track fromCueSegment(const QUrl &fileUrl, int number, const QUrl &sheetUrl, double start, double nextStart);
 
     // 值语义 + 引用共享（改元数据所有拷贝可见）
@@ -81,6 +89,9 @@ public:
     void setReplayGainTags(const ReplayGainTags &v);
 
     bool isRadio() const;
+    bool isCd() const { return d && d->cd.generation != 0; }
+    const CdTrackIdentity *cdIdentity() const { return isCd() ? &d->cd : nullptr; }
+    static bool isCdKey(const QString &key) { return key.startsWith(QLatin1String("cdda:"), Qt::CaseInsensitive); }
     QString fileName() const;
     QString fileExtension() const;
     int64_t fileSize() const;

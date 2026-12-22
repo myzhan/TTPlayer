@@ -28,12 +28,17 @@ class CoverWindow;
 class SettingsWindow;
 class SkinDock;
 class QFileSystemWatcher;
+class QProcess;
 class QTimer;
+namespace Cd {
+class Catalog;
+}
 
 class MainWindow : public QWidget {
     Q_OBJECT
 public:
-    explicit MainWindow(PlayerController *controller, AudioEnginePtr engine, QWidget *parent = nullptr);
+    explicit MainWindow(PlayerController *controller, AudioEnginePtr engine, QWidget *parent = nullptr,
+                        std::shared_ptr<Cd::Backend> cdBackend = Cd::nativeBackend());
     ~MainWindow() override;
     void cancelLibraryScan();
     void toggleMute();
@@ -67,6 +72,8 @@ public:
     void rescanLibrary();                 // 重扫全部曲库目录并刷新展示
     void setLibraryWatchEnabled(bool on); // 关闭时不响应文件系统改动（无头探针用）
     void requestSave() { saveState(); }
+    SpectrumStyle spectrumStyle() const;
+    void setSpectrumStyle(SpectrumStyle style);
 
     // R19 后台驻留（对齐 AGENTS.md：— 隐藏整组到菜单栏后台继续播、× 直退进程）：
     // hideGroupToBackground 记住整组当前可见窗再全隐；restoreGroupFromBackground 只恢复那些。
@@ -118,6 +125,7 @@ private:
     bool m_sceneReady = false, m_savedEQVisible = false;
     friend class RegressionTests;
     void openFiles();
+    void openNes(const QString &path);
     void openFolder();     // 播放列表右键「添加文件夹…」：选目录后整棵导入
     void addRadioPrompt(); // 地址与显示信息一起填，仍走统一后台导入通路。
     void editRadioPrompt(const Track &track);
@@ -143,6 +151,7 @@ private:
     PlayerController *m_controller;
     AudioEnginePtr m_engine;
     Collections m_collections; // 收藏 / 自建歌单 / 当前视图（F04/F05）
+    std::unique_ptr<Cd::Catalog> m_cdCatalog;
 
     // 显示区文字
     QLabel *m_marquee = nullptr;
@@ -172,6 +181,8 @@ private:
     LyricWindow *m_lyricWindow = nullptr; // 懒建
     CoverWindow *m_coverWindow = nullptr; // 懒建（点封面格开合）
     QPointer<SettingsWindow> m_settingsWindow;
+    QProcess *m_nesProcess = nullptr;
+    QString m_pendingNesPath;
     QList<QPointer<QWidget>> m_auxiliaryWindows; // 瞬态成员，封面只在此集合参与组操作
 
     SkinDock *m_dock = nullptr; // 主窗锚点 + 列表/均衡器/歌词自由拖动、靠近才磁吸

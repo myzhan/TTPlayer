@@ -118,6 +118,8 @@ if(TTPLAYER_VENDORED)
   # 那些 target 在 EXCLUDE_FROM_ALL 下不构建，ctest 会整片 "Not Run"。只关这一层。
   set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
   add_subdirectory(3rd/xz EXCLUDE_FROM_ALL)
+  # liblzma 只编译 C / 汇编；不要让 Qt 注入带 C 专用警告选项的 C++ moc 单元。
+  set_target_properties(liblzma PROPERTIES AUTOMOC OFF)
   # libarchive 内部仍走 FindLibLZMA：先替它把头和库确定下来。
   # 三项 LIBLZMA_HAS_* 是模块里的 CHECK_LIBRARY_EXISTS 结果，只能用“已经存在的 .a”
   # 去做 try_compile；vendored liblzma 要到构建阶段才有产物，探测必然失败，所以直接标记已通过。
@@ -182,7 +184,7 @@ if(TTPLAYER_VENDORED)
   set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
   set(SDL_TESTS OFF CACHE BOOL "" FORCE)
   set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
-  # 本项目用 SDL3 只做音频设备 IO，窗口与事件都归 Qt。Linux 上没有 X11/Wayland
+  # SDL3 负责音频设备和 FC 手柄，窗口仍归 Qt。Linux 上没有 X11/Wayland
   # 开发包时，SDL 的 summary 检查会直接把 configure 判失败；打开
   # SDL_UNIX_CONSOLE_BUILD 跳过这项检查，ALSA/PulseAudio 后端仍然保留。
   if(UNIX AND NOT APPLE)
@@ -304,6 +306,22 @@ function(ttplayer_sequence_dependencies)
 endfunction()
 ttplayer_sequence_dependencies()
 
+# 仅构建 Binjnes 的核心，不拉入上游 GUI、测试 ROM 或 Sokol。
+set(_nes_sources 3rd/binjnes/src/emulator.c 3rd/binjnes/src/cartdb.c 3rd/binjnes/src/common.c)
+add_library(ttplayer_nes STATIC ${_nes_sources} src/platform/NesCore.c)
+set_target_properties(ttplayer_nes PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON AUTOMOC OFF AUTORCC OFF)
+target_include_directories(ttplayer_nes SYSTEM PRIVATE 3rd/binjnes/src)
+if(MSVC)
+  target_compile_definitions(ttplayer_nes PRIVATE BINJNES_MSVC _CRT_SECURE_NO_WARNINGS)
+  target_compile_options(ttplayer_nes PRIVATE /W4 /utf-8)
+  set_source_files_properties(${_nes_sources} PROPERTIES COMPILE_OPTIONS /w)
+else()
+  target_compile_definitions(ttplayer_nes PRIVATE
+    "$<$<C_COMPILER_ID:GNU>:BINJNES_GCC>" "$<$<C_COMPILER_ID:Clang,AppleClang>:BINJNES_CLANG>")
+  target_compile_options(ttplayer_nes PRIVATE -Wall -Wextra -Wpedantic)
+  set_source_files_properties(${_nes_sources} PROPERTIES COMPILE_OPTIONS -w)
+endif()
+
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(TTPLAYER_SOUNDFONT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/assets")
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/prepare_soundfont.py"
@@ -326,6 +344,9 @@ qt_add_executable(ttplayer
   src/media/Decoder.cpp
   src/media/MidiSequence.cpp
   src/media/SequencedAudioSource.cpp
+  src/media/cd/CdCatalog.cpp
+  src/media/cd/CdDevice.cpp
+  src/media/cd/CdStream.cpp
   src/media/Archive.cpp
   src/media/AudioEncoder.cpp
   src/media/AudioConvert.cpp
@@ -364,6 +385,7 @@ qt_add_executable(ttplayer
   src/ui/ConvertWindow.cpp
   src/ui/TrayController.cpp
   src/ui/SpectrumView.cpp
+  src/ui/NesWindow.cpp
   src/ui/SkinDock.cpp
   src/ui/SkinWindow.cpp
   src/ui/SettingsWindow.cpp
@@ -390,7 +412,7 @@ target_link_libraries(ttplayer PRIVATE
   ${ARCHIVE_LIBRARY}
   # 静态链接顺序按依赖
   ${FFMPEG_LINK_LIBRARIES}
-  fluidlite-static xmp_lite_static
+  fluidlite-static xmp_lite_static ttplayer_nes
   # avcodec 的外部编码器（mp3/vorbis/opus）在运行时引用这些库
   ${CODEC_LINK_LIBRARIES}
 )
@@ -416,7 +438,7 @@ if(APPLE)
     set(CMAKE_OBJCXX20_STANDARD_COMPILE_OPTION "-std=c++20")
     set(CMAKE_OBJCXX20_EXTENSION_COMPILE_OPTION "-std=gnu++20")
   endif()
-  target_sources(ttplayer PRIVATE src/platform/MediaSession_mac.mm)
+  target_sources(ttplayer PRIVATE src/platform/MediaSession_mac.mm src/media/cd/CdDevice_mac.cpp)
   set_source_files_properties(src/platform/MediaSession_mac.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
   target_sources(ttplayer PRIVATE src/platform/MacWindow_mac.mm)
   set_source_files_properties(src/platform/MacWindow_mac.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
@@ -424,20 +446,20 @@ if(APPLE)
   # 已带 -lpthread，再手写一个 pthread 会触发 ld 的 duplicate libraries 警告。
   target_link_libraries(ttplayer PRIVATE ${TTPLAYER_ZLIB_TARGET} m Threads::Threads
     "-framework CoreFoundation" "-framework CoreVideo" "-framework CoreMedia"
-    "-framework AudioToolbox" "-framework CoreAudio" "-framework MediaPlayer")
+    "-framework AudioToolbox" "-framework CoreAudio" "-framework MediaPlayer" "-framework IOKit")
 elseif(UNIX)
   find_package(Qt6 REQUIRED COMPONENTS DBus)
-  target_sources(ttplayer PRIVATE src/platform/MediaSession_linux.cpp)
+  target_sources(ttplayer PRIVATE src/platform/MediaSession_linux.cpp src/media/cd/CdDevice_linux.cpp)
   target_link_libraries(ttplayer PRIVATE Qt6::DBus)
   # Linux：静态 FFmpeg 需 dl/Threads/m；zlib 由 vendored 静态库或系统库提供
   target_link_libraries(ttplayer PRIVATE m Threads::Threads dl ${TTPLAYER_ZLIB_TARGET})
 elseif(WIN32)
   target_compile_definitions(ttplayer PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-  target_sources(ttplayer PRIVATE src/platform/MediaSession_win.cpp)
+  target_sources(ttplayer PRIVATE src/platform/MediaSession_win.cpp src/media/cd/CdDevice_win.cpp)
   # Windows（MinGW）：静态 FFmpeg 需的一批 advapi/ws 系统库 + winpthreads；dbghelp 供崩溃栈符号化
   target_link_libraries(ttplayer PRIVATE
     ws2_32 secur32 bcrypt advapi32 user32 ole32 oleaut32 uuid shell32 strmiids
-    gdi32 vfw32 ntdll dbghelp windowsapp)
+    gdi32 vfw32 ntdll dbghelp windowsapp setupapi cfgmgr32)
   # 新版 vcpkg 的 libz.lib 由 ZLIBConfig 导出；旧版本仍可走 FindZLIB。
   find_package(ZLIB QUIET CONFIG)
   if(NOT TARGET ZLIB::ZLIB)
@@ -545,7 +567,12 @@ elseif(WIN32)
 else()
   set(_tt_legal_dir "share/ttplayer")
 endif()
-install(FILES packaging/LEGAL.txt DESTINATION "${_tt_legal_dir}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS packaging/LEGAL.txt 3rd/binjnes/LICENSE)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/packaging/LEGAL.txt" _tt_legal_notice)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/3rd/binjnes/LICENSE" _tt_binjnes_license)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/LEGAL.txt"
+  CONTENT "${_tt_legal_notice}\nBinjnes (MIT)\n\n${_tt_binjnes_license}" @ONLY)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/LEGAL.txt" DESTINATION "${_tt_legal_dir}")
 if(UNIX AND NOT APPLE)
   set(_tt_linux_icon "${CMAKE_CURRENT_BINARY_DIR}/icons/$<CONFIG>/ttplayer.png")
   add_custom_command(OUTPUT "${_tt_linux_icon}"

@@ -15,7 +15,7 @@ TTPlayer 是一款 Qt 桌面音乐播放器，沿用经典千千静听的独立�
 - **内嵌与外置歌词**　优先读取音频内嵌歌词，没有有效正文时再找外置 LRC。有时间标签的歌词逐行高亮并可按曲校准；纯文本歌词支持滚动、选择和复制。
 - **专辑封面**　读取内嵌图片或同目录图片，主面板显示缩略图，也能打开独立大图窗。
 - **格式转换**　普通本地音频可转换为 AAC、MP3、OGG Vorbis、Opus、ALAC、FLAC 或 WAV；按格式调整码率、压缩档、采样率、声道与音量，结果另存新文件，同名自动加序号。
-- **输出与外观**　可跟随系统默认输出或指定设备，睡眠定时器支持倒计时停止或播完当前曲目停止，玻璃透明度可调。主面板右上角直接打开设置；设置、文件信息和封面窗可吸附跟随主面板，也可拖离独立摆放。
+- **输出与外观**　可跟随系统默认输出或指定设备，睡眠定时器支持倒计时停止或播完当前曲目停止，玻璃透明度可调；「设置 → 外观」可切换经典柱形、连续曲线、镜像频谱和分段柱形。主面板右上角直接打开设置；设置、文件信息和封面窗可吸附跟随主面板，也可拖离独立摆放。
 - **现场恢复与后台播放**　首次启动显示主面板和列表，之后保留自己的面板显隐选择；重开能接回上次的播放曲目、列表和位置。主面板「×」退出，「—」隐藏整组并继续播放，可从托盘或菜单栏图标恢复；无托盘时保留最小化恢复入口。
 
 ## 界面
@@ -42,13 +42,15 @@ TTPlayer 是一款 Qt 桌面音乐播放器，沿用经典千千静听的独立�
 | --- | --- |
 | 有损音频 | MP1 / MP2 / MP3、AAC、Vorbis、Opus、WMA / WMA Pro / WMA Voice、Musepack SV7 / SV8、AMR-NB / AMR-WB |
 | 无损与高解析音频 | FLAC、Apple Lossless（ALAC）、WavPack、TTA、APE、TAK、Shorten（SHN）、WMA Lossless、PCM WAV / AIFF / CAF / AU / Wave64，以及解码为 PCM 输出的 DSF / DFF |
+| 旧录音与随身听 | IMA ADPCM / MS ADPCM WAV、Ogg Speex（SPX）、Sony OpenMG（OMA / OMG / AA3，含 ATRAC3 / ATRAC3+）、RealAudio（RA / RM / RMVB） |
 | 独立音轨 | AC-3 / E-AC-3、DTS / DTS-HD、MLP / TrueHD；也可读取受支持容器中的相应音频流 |
+| 视频文件里的音轨 | AVI、MPEG-TS（TS / M2TS / MTS）可只播放可解码的音轨，不显示视频；M2TS 支持 Blu-ray LPCM |
 | MIDI 与模块音乐 | MID / MIDI / KAR（SMF 0/1，含 RMID 包装）、MOD / XM / S3M / IT；内置默认 GM 音色，无需配置即可播放、定位或转换为普通音频 |
 | 整轨与列表 | CUE 分轨、M3U / M3U8 列表导入与导出 |
 | 归档直听 | ZIP、TAR（含 gzip / bzip2）、7z。直接从归档读取音频，具体格式取决于所用 libarchive |
 | 歌词 | MP3 USLT、常见 `lyrics` 元数据中的 LRC 或纯文本，以及外置 LRC；暂不解析 MP3 SYLT 二进制同步帧 |
 
-普通音频使用 FFmpeg 解码；MIDI 与模块音乐按需合成为 PCM，不增加转换输出种类。MP2、DTS Core、AC-3、E-AC-3、MLP、TrueHD 与 AMR-NB 已用现场生成音频验证；WMA Pro / Lossless / Voice、DTS-HD、Musepack、TAK、Shorten、MP1 与 AMR-WB 暂仅核对组件注册，尚缺实际音频样本覆盖。是否可播仍取决于文件里的具体码流；不支持 DRM 加密文件或原生 DSD 输出。MIDI 不支持格式 2、MT-32 等专用音源；不保证专有 GS/XG 音色还原。KAR 优先显示内嵌歌词。长 MIDI 冷定位需要重放前段，位置越靠后等待可能越长；不提供 MIDI 编辑、导出或音色选择。
+普通音频使用 FFmpeg 解码；MIDI 与模块音乐按需合成为 PCM，不增加转换输出种类。MP2、DTS Core、AC-3、E-AC-3、MLP、TrueHD 与 AMR-NB 已用现场生成音频验证；WMA Pro / Lossless / Voice、DTS-HD、Musepack、TAK、Shorten、MP1、AMR-WB、ATRAC3 AL / ATRAC3+ AL、RealAudio 28.8 / Cook / SIPR 暂仅核对组件注册，尚缺实际音频样本覆盖。是否可播仍取决于文件里的具体码流；不支持 DRM 加密文件或原生 DSD 输出。MIDI 不支持格式 2、MT-32 等专用音源；不保证专有 GS/XG 音色还原。KAR 优先显示内嵌歌词。长 MIDI 冷定位需要重放前段，位置越靠后等待可能越长；不提供 MIDI 编辑、导出或音色选择。
 
 ## 快捷键
 

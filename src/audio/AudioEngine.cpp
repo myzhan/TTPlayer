@@ -147,10 +147,26 @@ void AudioEngine::pumpLoop() {
         lk.unlock();
         const bool configured = std::abs(dec->sampleRate() - rate) < 0.5 || dec->resampleTo(int(rate));
         const int got = configured && avail > 0 ? dec->read(bl.data(), br.data(), avail, from) : 0;
+        const auto inputError = dec->ioError();
         lk.lock();
 
         // 解码期间被换曲/停止 → 丢弃这批在途样本，别污染新曲
         if (m_decoder != dec || !m_run || generation != m_gen.load() || from != m_readPos) continue;
+        if (!inputError.isEmpty()) {
+            // 输入错误不是轨尾：丢弃缓冲，不发自然结束，也不在输出回调处理错误。
+            m_eos = true;
+            m_playing = false;
+            ringClear();
+            std::weak_ptr<AudioEngine> weak = shared_from_this();
+            QMetaObject::invokeMethod(
+                qApp,
+                [weak, generation, inputError] {
+                    if (auto engine = weak.lock(); engine && engine->m_gen.load() == generation && engine->onInputError)
+                        engine->onInputError(inputError);
+                },
+                Qt::QueuedConnection);
+            continue;
+        }
         if (got <= 0) {
             m_eos = true;
             continue;

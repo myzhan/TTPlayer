@@ -37,6 +37,7 @@ public:
     /// 可取消 IO（R08）：让阻塞在 read() 里的取流尽快返回，不 join、不释放 this。
     /// 电台（网络可能无限阻塞）覆写它置停位 + 唤醒 CV；本地/归档顺序读默认空实现。
     virtual void cancel() {}
+    virtual QString ioError() const { return {}; }
 };
 
 class Decoder {
@@ -71,6 +72,7 @@ public:
     int64_t totalFrames() const { return m_totalFrames; }
     const QString &formatName() const { return m_formatName; }
     const QString &error() const { return m_error; }
+    QString ioError() const { return m_streamSrc ? m_streamSrc->ioError() : QString(); }
     const GaplessInfo &gapless() const { return m_gapless; }
     /// 容器级 metadata（键已统一小写，涵盖 ReplayGain 标签等各家写法）
     const QHash<QString, QString> &tags() const { return m_tags; }

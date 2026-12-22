@@ -357,6 +357,26 @@ QWidget *SettingsWindow::buildAppearance() {
     });
 
     v->addWidget(sec);
+
+    auto *spectrum = new SkinSection(QStringLiteral("频谱"), page);
+    auto *spectrumRow = new QHBoxLayout(spectrum->content());
+    auto *spectrumLabel = new QLabel(QStringLiteral("显示样式"), spectrum->content());
+    spectrumLabel->setStyleSheet(QStringLiteral("color:%1;background:transparent;").arg(Theme::inkOnGlass.name()));
+    auto *styles = new SkinComboBox(spectrum->content());
+    styles->setObjectName(QStringLiteral("spectrumStyle"));
+    styles->setAccessibleName(spectrumLabel->text());
+    styles->addItem(QStringLiteral("经典柱形"), int(SpectrumStyle::Bars));
+    styles->addItem(QStringLiteral("连续曲线"), int(SpectrumStyle::Curve));
+    styles->addItem(QStringLiteral("镜像频谱"), int(SpectrumStyle::Mirror));
+    styles->addItem(QStringLiteral("分段柱形"), int(SpectrumStyle::Segments));
+    for (int i = 0; i < styles->count(); ++i)
+        if (styles->itemData(i).toInt() == int(m_main->spectrumStyle())) styles->setCurrentIndex(i);
+    connect(styles, &SkinComboBox::currentIndexChanged, this, [this, styles](int index) {
+        m_main->setSpectrumStyle(spectrumStyleFromInt(styles->itemData(index).toInt()));
+    });
+    spectrumRow->addWidget(spectrumLabel);
+    spectrumRow->addWidget(styles, 1);
+    v->addWidget(spectrum);
     v->addStretch();
     return page;
 }

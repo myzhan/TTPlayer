@@ -7,8 +7,10 @@
 #include "media/FFmpeg.h"
 #include "media/MidiSequence.h"
 #include "media/SequencedAudioSource.h"
+#include "media/cd/CdCatalog.h"
 #include <thread>
 #include "ui/MainWindow.h"
+#include "ui/NesWindow.h"
 #include "ui/PlaylistWindow.h"
 #include "ui/PlaylistView.h"
 #include "ui/EqWindow.h"
@@ -45,6 +47,8 @@
 #include <QDropEvent>
 #include <QDragEnterEvent>
 #include <QMimeData>
+#include <QProcess>
+#include <SDL3/SDL.h>
 #include "media/PlaylistM3U.h"
 #include "library/Importer.h"
 #include "models/RadioPresets.h"
@@ -54,6 +58,8 @@
 #include "audio/RadioQuality.h"
 #include "ui/SkinWidgets.h"
 #include <QElapsedTimer>
+#include <QSemaphore>
+#include <QtEndian>
 #include <QApplication>
 #include <QDataStream>
 #include <QFile>
@@ -308,7 +314,112 @@ public:
         cv.notify_all();
     }
 };
-}
+
+class FakeCd final : public Cd::Backend {
+public:
+    struct Gate {
+        std::atomic<bool> entered{false};
+        QSemaphore release;
+    };
+
+    QList<Cd::Device> devices() override {
+        const std::lock_guard lock(m_mutex);
+        const Cd::Device interface{device.id, device.path, {}, {}};
+        return m_attached ? QList<Cd::Device>{interface, interface} : QList<Cd::Device>{};
+    }
+    Cd::Probe probe(const Cd::Device &) override {
+        Cd::Toc toc;
+        std::shared_ptr<Gate> gate;
+        {
+            const std::lock_guard lock(m_mutex);
+            toc = m_toc;
+            gate = std::exchange(m_probeGate, {});
+        }
+        block(gate);
+        ++probes;
+        Cd::Probe result{toc, "same-medium-stamp"};
+        if (reportDetails) result.details = Cd::Probe::DeviceDetails{device.label, kVolumeMask};
+        return result;
+    }
+    Cd::Sectors read(const Cd::Device &, const QByteArray &, int lba, int count) override {
+        std::shared_ptr<Gate> gate;
+        {
+            const std::lock_guard lock(m_mutex);
+            gate = std::exchange(m_readGate, {});
+            const auto ranges = Cd::audioTracks(m_toc);
+            if (count < 1 || count > Cd::kReadSectors ||
+                std::none_of(ranges.cbegin(), ranges.cend(), [=](const Cd::TrackRange &track) {
+                    return lba >= track.start && lba + count <= track.end;
+                }))
+                outOfRange = true;
+        }
+        ++reads;
+        block(gate);
+        const auto status = readStatus.load();
+        if (status != Cd::Status::Ok) return {{}, status};
+        const auto format = order.load();
+        QByteArray bytes(qsizetype(count) * Cd::kSectorBytes, Qt::Uninitialized);
+        for (int sector = 0; sector < count; ++sector) {
+            for (int offset = 0; offset < Cd::kSectorBytes; offset += 4) {
+                auto *p = bytes.data() + qsizetype(sector) * Cd::kSectorBytes + offset;
+                const auto sample = qint16(0x1234 + lba + sector);
+                if (format == Cd::ByteOrder::Big) {
+                    qToBigEndian(sample, p);
+                    qToBigEndian(qint16(-sample), p + 2);
+                } else {
+                    qToLittleEndian(sample, p);
+                    qToLittleEndian(qint16(-sample), p + 2);
+                }
+            }
+        }
+        if (shortRead) bytes.chop(1);
+        return {bytes, status, format};
+    }
+    std::unique_ptr<QObject> watch(std::function<void(Cd::Change)> notify) override {
+        auto owner = std::make_unique<QObject>();
+        m_notify = std::move(notify);
+        QObject::connect(owner.get(), &QObject::destroyed, [this] { m_notify = {}; });
+        return owner;
+    }
+    void setDisc(const Cd::Toc &toc, bool attached = true) {
+        {
+            const std::lock_guard lock(m_mutex);
+            m_toc = toc;
+            m_attached = attached;
+        }
+        sendChange({device.id, 0, {}});
+    }
+    void sendChange(const Cd::Change &change) {
+        if (m_notify) m_notify(change);
+    }
+    std::shared_ptr<Gate> holdNext(bool probing = false) {
+        const std::lock_guard lock(m_mutex);
+        auto &slot = probing ? m_probeGate : m_readGate;
+        slot = std::make_shared<Gate>();
+        return slot;
+    }
+
+    static constexpr quint32 kVolumeMask = 1U << 4;
+    const Cd::Device device{QStringLiteral("fake-cd"), QStringLiteral("fake-cd-path"), QStringLiteral("测试光驱"), {}};
+    std::atomic<Cd::Status> readStatus{Cd::Status::Ok};
+    std::atomic<Cd::ByteOrder> order{Cd::ByteOrder::Big};
+    std::atomic<int> reads{0}, probes{0};
+    std::atomic<bool> shortRead{false}, outOfRange{false}, reportDetails{true};
+
+private:
+    static void block(const std::shared_ptr<Gate> &gate) {
+        if (gate) {
+            gate->entered = true;
+            gate->release.tryAcquire(1, 5000);
+        }
+    }
+    std::mutex m_mutex;
+    Cd::Toc m_toc;
+    std::shared_ptr<Gate> m_readGate, m_probeGate;
+    std::function<void(Cd::Change)> m_notify;
+    bool m_attached = true;
+};
+} // namespace
 
 class RegressionTests {
 public:
@@ -327,6 +438,451 @@ public:
         }
         return condition();
     }
+    int nes() {
+        const ScopedTestState state;
+        const QTemporaryDir fixtures;
+        const QString game = fixtures.filePath(QStringLiteral("手柄测试.NES"));
+        const QString invalid = fixtures.filePath(QStringLiteral("截断.nes"));
+        const QString song = fixtures.filePath(QStringLiteral("music.wav"));
+        auto write = [](const QString &path, const QByteArray &data) {
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+        };
+        // 自制 NROM：关闭 PPU 渲染，只在垂直消隐期按 $4016 的 A 键位更新背景色。
+        QByteArray rom(16 + 16384, '\0');
+        const auto program = QByteArray::fromHex("78d8a2ff9aa9008d00208d0120" // $8000: 初始化 CPU 和 PPU
+                                                 "2c022010fb"                 // $800d: 等待 PPU 启动
+                                                 "2c022010fb"                 // $8012: 等待下一次垂直消隐
+                                                 "a9018d1640a9008d1640ad16402901aa" // 锁存手柄，取 A 键位作为调色板索引
+                                                 "a93f8d0620a9008d0620bd42808d0720" // 将颜色写到 $3f00
+                                                 "a9008d06208d06204c1280" // 让 PPU 回到背景色输出，再等下一帧
+                                                 "0121");                 // $8042: 松开、按下的颜色
+        rom.replace(0, 5, QByteArray::fromHex("4e45531a01"));
+        rom.replace(16, program.size(), program);
+        rom.replace(rom.size() - 6, 6, QByteArray::fromHex("008000800080"));
+        const bool fixturesOk = write(game, rom) && write(invalid, rom.first(16)) && write(song, wave(20));
+        check("NES_generated_rom_fixture", fixturesOk);
+        if (!fixturesOk) return failed;
+        {
+            const NesWindow bad(invalid);
+            check("NES_truncated_rom_rejected", !bad.loaded());
+            NesWindow gameWindow(game);
+            auto render = [&](unsigned buttons) {
+                return gameWindow.drawFrame(buttons) && gameWindow.drawFrame(buttons);
+            };
+            const auto sample = [&] { return gameWindow.m_frame.pixelColor(64, 72); };
+            const bool firstFrame = gameWindow.loaded() && gameWindow.drawFrame(0) && render(0);
+            check("NES_runs_rom_and_renders", firstFrame && sample() != Qt::black);
+            if (!firstFrame) return failed;
+            const auto idle = sample();
+            QKeyEvent press(QEvent::KeyPress, Qt::Key_X, Qt::NoModifier);
+            QApplication::sendEvent(&gameWindow, &press);
+            const bool keyboard = gameWindow.m_keys == NES_A && render(gameWindow.m_keys) && sample() != idle;
+            const auto pressed = sample();
+            QKeyEvent release(QEvent::KeyRelease, Qt::Key_X, Qt::NoModifier);
+            QApplication::sendEvent(&gameWindow, &release);
+            check("NES_keyboard_reaches_rom_and_releases",
+                  keyboard && gameWindow.m_keys == 0 && render(gameWindow.m_keys) && sample() == idle);
+            QApplication::sendEvent(&gameWindow, &press);
+            QEvent deactivate(QEvent::WindowDeactivate);
+            QApplication::sendEvent(&gameWindow, &deactivate);
+            check("NES_deactivate_clears_keys", gameWindow.m_keys == 0);
+
+            int padCount = 0;
+            SDL_JoystickID *physical = SDL_GetGamepads(&padCount);
+            SDL_free(physical);
+            if (padCount > 0) {
+                out << "REVIEW_PROBE NES_virtual_gamepad SKIP physical controller already selected by API\n";
+            } else {
+                SDL_VirtualJoystickDesc desc{};
+                SDL_INIT_INTERFACE(&desc);
+                desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+                desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+                desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+                const auto id = SDL_AttachVirtualJoystick(&desc);
+                SDL_Joystick *pad = id ? SDL_OpenJoystick(id) : nullptr;
+                const bool mapped = pad && SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_EAST, true) &&
+                                    SDL_SetJoystickVirtualAxis(pad, SDL_GAMEPAD_AXIS_LEFTX, -22000) &&
+                                    gameWindow.gamepadButtons() == (NES_A | NES_LEFT) &&
+                                    render(gameWindow.gamepadButtons()) && sample() == pressed && pressed != idle;
+                if (pad) SDL_CloseJoystick(pad);
+                const bool unplugged = id && SDL_DetachVirtualJoystick(id) && gameWindow.gamepadButtons() == 0;
+                check("NES_gamepad_input_and_hot_unplug", mapped && unplugged);
+            }
+            gameWindow.show();
+            const bool ticking = gameWindow.m_timer.isActive();
+            gameWindow.hide();
+            check("NES_hide_stops_frame_timer", ticking && !gameWindow.m_timer.isActive());
+        }
+
+        auto engine = AudioEngine::create();
+        PlayerController controller(engine);
+        MainWindow window(&controller, engine, nullptr, std::make_shared<FakeCd>());
+        const Track track(QUrl::fromLocalFile(song));
+        controller.setTracks({track});
+        controller.playRowAt(0);
+        const bool playing = waitFor([&] { return controller.isPlaying(); });
+        const auto item = controller.queue().current() ? controller.queue().current()->id : QUuid();
+        const auto importBefore = window.m_importGeneration;
+        auto drop = [&](const QString &path) {
+            QMimeData mime;
+            mime.setUrls({QUrl::fromLocalFile(path)});
+            QDragEnterEvent enter({12, 12}, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(&window, &enter);
+            QDropEvent event({12, 12}, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(&window, &event);
+            return enter.isAccepted() && event.isAccepted();
+        };
+        const bool opened = drop(game) && window.m_nesProcess &&
+                            waitFor([&] { return window.m_nesProcess->state() == QProcess::Running; });
+        check("NES_main_drop_starts_separate_process",
+              opened && window.m_nesProcess->arguments() == QStringList{QStringLiteral("--fc-nes"), game});
+        if (!opened) return failed;
+        bool swapped = true;
+        int repetitions = 0;
+        for (; repetitions < 30 && swapped; ++repetitions) {
+            // 在同一轮事件分发里连续替换，最终只能启动最后一个路径。
+            swapped = drop(game) && drop(invalid) && waitFor([&] {
+                          return window.m_nesProcess->state() == QProcess::NotRunning &&
+                                 window.m_nesProcess->arguments().last() == invalid;
+                      }) &&
+                      window.m_nesProcess->exitStatus() == QProcess::NormalExit &&
+                      window.m_nesProcess->exitCode() == NesWindow::kRomError;
+        }
+        out << "NES replace_race_repetitions=" << repetitions << '\n';
+        check("NES_last_drop_wins_and_invalid_rom_reports_error",
+              swapped && repetitions == 30 && window.m_status->text().startsWith(QStringLiteral("无法打开 FC 游戏")));
+        check("NES_never_enters_importer_or_interrupts_music",
+              playing && controller.isPlaying() && controller.queue().current() &&
+                  controller.queue().current()->id == item && !item.isNull() &&
+                  window.m_importGeneration == importBefore && window.collections().allTracks().isEmpty());
+        return failed;
+    }
+    int cdda() {
+        const Cd::Toc mixed{{{1, 1, 10, false},
+                             {1, 2, 70, false},
+                             {1, 3, 160, true},
+                             {1, Cd::kLeadOut, 200, false},
+                             {2, 4, 250, false},
+                             {2, Cd::kLeadOut, 325, false}}};
+        const QList<Cd::TrackRange> expected{{1, 10, 70}, {2, 70, 160}, {4, 250, 325}};
+        const Cd::Toc dataOnly{{{1, 1, 0, true}, {1, Cd::kLeadOut, 75, false}}};
+        check("CDDA_normalize_mixed_tracks", Cd::audioTracks(mixed) == expected && Cd::audioTracks(dataOnly).isEmpty());
+        check("CDDA_reject_unbounded_or_conflicting",
+              Cd::audioTracks({{{1, 1, 0, false}, {2, 2, 75, true}}}).isEmpty() &&
+                  Cd::audioTracks({{{1, 1, 0, false}, {1, 1, 1, false}, {1, Cd::kLeadOut, 75, false}}}).isEmpty() &&
+                  Cd::audioTracks({{{1, 1, 0, false}, {1, Cd::kLeadOut, 150, false}, {2, 2, 75, true}}}).isEmpty());
+        QByteArray toc(4, '\0');
+        toc[2] = 1;
+        toc[3] = 2;
+        const auto descriptor = [&toc](int session, int point, int lba, bool data = false) {
+            QByteArray entry(11, '\0');
+            entry[0] = char(session);
+            entry[1] = char(data ? 0x14 : 0x10);
+            entry[3] = char(point);
+            entry[8] = char(point == 0xa1 ? lba : (lba + 150) / 4500);
+            entry[9] = char((lba + 150) / 75 % 60);
+            entry[10] = char((lba + 150) % 75);
+            toc += entry;
+        };
+        descriptor(1, 1, 0);
+        descriptor(1, 0xa1, 1);
+        descriptor(1, 0xa2, 100);
+        descriptor(2, 2, 175);
+        descriptor(2, 0xa1, 3);
+        descriptor(2, 0xa2, 260);
+        qToBigEndian(quint16(toc.size() - 2), toc.data());
+        check("CDDA_full_toc_uses_per_session_leadout",
+              Cd::audioTracks(Cd::parseFullToc(toc)) == QList<Cd::TrackRange>{{1, 0, 100}} &&
+                  Cd::parseFullToc(toc.chopped(1)).entries.isEmpty());
+
+        const auto fake = std::make_shared<FakeCd>();
+        fake->setDisc(mixed);
+        const auto drive = std::make_shared<Cd::Drive>(fake, std::function<void(uint64_t)>{});
+        drive->publish(1);
+        const Cd::Disc disc{fake->device, {}, 1, expected, drive};
+        auto stream = Cd::openTrack(disc, 2);
+        std::array<uint8_t, 80> bytes{};
+        const qint64 length = 80 + 90 * Cd::kSectorBytes;
+        check("CDDA_rf64_size_header_without_io",
+              stream && !Cd::openTrack(disc, 3) && stream->seek(0, AVSEEK_SIZE) == length &&
+                  stream->read(bytes.data(), bytes.size()) == 80 &&
+                  QByteArrayView(reinterpret_cast<const char *>(bytes.data()), 4) == "RF64" &&
+                  qFromLittleEndian<quint64>(bytes.data() + 28) == quint64(length - 80) &&
+                  qFromLittleEndian<quint32>(bytes.data() + 60) == Cd::kSampleRate && fake->reads == 0);
+        if (!stream) return failed;
+        check("CDDA_seek_bounded_without_io", stream->seek(-4, SEEK_END) == length - 4 &&
+                                                  stream->seek(1, SEEK_END) < 0 && stream->seek(-1, SEEK_SET) < 0 &&
+                                                  fake->reads == 0);
+        check("CDDA_big_endian_tail_and_real_eof", stream->read(bytes.data(), bytes.size()) == 4 &&
+                                                       qFromLittleEndian<qint16>(bytes.data()) == 0x1234 + 159 &&
+                                                       qFromLittleEndian<qint16>(bytes.data() + 2) == -0x1234 - 159 &&
+                                                       stream->read(bytes.data(), bytes.size()) == 0 &&
+                                                       stream->ioError().isEmpty());
+        fake->order = Cd::ByteOrder::Little;
+        auto decoder = Decoder::openStream(Cd::openTrack(disc, 2));
+        std::array<float, 32> left{}, right{};
+        constexpr int seekFrame = 44100 / 2;
+        const int seekSector = seekFrame / 588;
+        const float amplitude = (0x1234 + 70 + seekSector) / 32768.0f;
+        check("CDDA_ffmpeg_stereo_read_and_seek",
+              decoder && decoder->sampleRate() == 44100 && decoder->channelCount() == 2 &&
+                  decoder->totalFrames() == 52920 &&
+                  decoder->read(left.data(), right.data(), left.size(), seekFrame) == 32 &&
+                  std::abs(left.front() - amplitude) < 0.0001f && std::abs(right.front() + amplitude) < 0.0001f);
+        check("CDDA_never_reads_data_or_outside_track", !fake->outOfRange);
+        cddaNotifications(mixed);
+        return cddaWindow();
+    }
+
+    void cddaNotifications(const Cd::Toc &toc) {
+        const auto fake = std::make_shared<FakeCd>();
+        fake->setDisc(toc);
+        Cd::Catalog catalog(fake);
+        int updates = 0;
+        QObject::connect(&catalog, &Cd::Catalog::changed, &catalog, [&] { ++updates; });
+        catalog.start();
+        const auto generation = [&] { return catalog.discs().value(0).generation; };
+        const bool startup = waitFor([&] { return generation() != 0; });
+        const auto original = generation();
+        check("CDDA_startup_disc_uses_probe_volume_alias",
+              startup && catalog.discs().value(0).device.label == fake->device.label &&
+                  catalog.discs().value(0).device.notificationMask == FakeCd::kVolumeMask);
+
+        fake->reportDetails = false;
+        const int before = fake->probes;
+        const int changes = updates;
+        fake->sendChange({{}, 0, {}});
+        const bool reprobed = waitFor([&] { return fake->probes > before; });
+        fake->sendChange({{}, FakeCd::kVolumeMask << 1, {}});
+        const bool kept = !waitFor([&] { return updates != changes; }, 300) && generation() == original;
+        fake->sendChange({{}, FakeCd::kVolumeMask, {}});
+        const bool removed = waitFor([&] { return generation() == 0; });
+        const bool republished = waitFor([&] { return generation() != 0 && generation() != original; });
+        check("CDDA_volume_alias_survives_poll_and_routes_same_toc_swap",
+              startup && reprobed && kept && removed && republished &&
+                  catalog.discs().value(0).device.notificationMask == FakeCd::kVolumeMask);
+    }
+
+    int cddaWindow() {
+        ScopedTestState state;
+        QTemporaryDir files;
+        const QString path = files.filePath("base.wav");
+        QFile fixture(path);
+        if (!fixture.open(QIODevice::WriteOnly) || fixture.write(wave(4)) <= 0) {
+            check("CDDA_normal_track_fixture", false);
+            return failed;
+        }
+        fixture.close();
+        Track ordinary(QUrl::fromLocalFile(path));
+        Importer::probe(ordinary);
+        auto engine = AudioEngine::create();
+        PlayerController controller(engine);
+        const auto fake = std::make_shared<FakeCd>();
+        const Cd::Toc mixed{{{1, 1, 0, false}, {1, 2, 75, false}, {1, 3, 225, true}, {1, Cd::kLeadOut, 300, false}}};
+        MainWindow window(&controller, engine, nullptr, fake);
+        window.collections().setAllTracks({ordinary});
+        window.togglePlaylistPanel();
+        auto *playlist = window.m_playlist;
+        playlist->showPage(Collections::kAllViewId);
+        playlist->probeSearch(QStringLiteral("base"));
+        playlist->m_view->selectAt(0, Qt::NoModifier);
+        controller.playRowAt(0);
+        using State = PlayerController::LocalState;
+        check("CDDA_baseline_local_context", waitFor([&] { return controller.isPlaying(); }));
+        const QUuid original = controller.queue().current() ? controller.queue().current()->id : QUuid();
+        const auto cdPage = [&] {
+            for (const auto &[id, label] : window.collections().viewList())
+                if (Collections::isCdView(id) && label == fake->device.label) return id;
+            return QString();
+        };
+        const auto probe = [&](const Cd::Toc &toc) {
+            const int before = fake->probes;
+            fake->setDisc(toc);
+            return waitFor([&] { return fake->probes > before; });
+        };
+        check("CDDA_empty_never_adds_page", probe({}) && cdPage().isEmpty());
+        check("CDDA_data_only_never_adds_page",
+              probe({{{1, 1, 0, true}, {1, Cd::kLeadOut, 75, false}}}) && cdPage().isEmpty());
+        fake->setDisc(mixed);
+        if (!waitFor([&] { return !cdPage().isEmpty(); })) {
+            check("CDDA_sidebar_disc_discovered", false);
+            return failed;
+        }
+        check("CDDA_insert_preserves_search_selection_and_playback",
+              playlist->selectedViewId() == Collections::kAllViewId && playlist->m_view->filterActive() &&
+                  playlist->m_view->selectedRows() == QList<int>{0} && controller.isPlaying() &&
+                  controller.queue().current() && controller.queue().current()->id == original);
+        const QString firstPage = cdPage();
+        const auto groups = window.collections().viewList();
+        playlist->showPage(firstPage);
+        const auto tracks = controller.tracks();
+        if (tracks.size() != 2) {
+            check("CDDA_disc_projects_only_audio_tracks", false);
+            return failed;
+        }
+        const Track &first = tracks[0];
+        const QString key = first.identityKey();
+        check("CDDA_one_page_per_drive_and_track_metadata",
+              std::count_if(groups.cbegin(), groups.cend(),
+                            [](const auto &group) { return Collections::isCdView(group.first); }) == 1 &&
+                  first.title() == QStringLiteral("音轨 01") && first.duration() == 1 && tracks[1].duration() == 2 &&
+                  controller.queue().current() && controller.queue().current()->id == original);
+        playlist->m_view->selectAt(0, Qt::NoModifier);
+        auto &collections = window.collections();
+        QString custom;
+        collections.playlists().create(QStringLiteral("测试列表"), &custom);
+        QMenu sidebar, row, ordinarySidebar;
+        playlist->buildSidebarMenu(sidebar, firstPage);
+        playlist->buildSidebarMenu(ordinarySidebar, Collections::kAllViewId);
+        playlist->m_view->buildContextMenu(row, 0);
+        const auto commands = ordinarySidebar.actions();
+        const bool canAddCd = std::any_of(commands.cbegin(), commands.cend(), [](const QAction *action) {
+            return action->text() == QStringLiteral("加入列表");
+        });
+        collections.registerTracks(tracks);
+        collections.recordPlay(key);
+        check("CDDA_read_only_actions_and_service_barriers",
+              sidebar.isEmpty() && row.isEmpty() && !canAddCd && !playlist->m_view->canReorder() &&
+                  !playlist->m_view->favoriteHit(playlist->m_view->favoriteRect(0).center(), 0) &&
+                  collections.playlists().addKeys({key}, custom) == 0 && !collections.toggleFavorite(key) &&
+                  !collections.recentKeys().contains(key) && !collections.removeTrackFromView(firstPage, key) &&
+                  collections.allTracks().size() == 1 && !AudioConvert::canConvert(first) &&
+                  !PlaylistM3U::exportTracks(tracks, files.filePath("disc.m3u")));
+
+        fake->readStatus = Cd::Status::Permission;
+        controller.playRowAt(0);
+        check("CDDA_permission_stops_with_nonmodal_status",
+              waitFor([&] { return controller.localState() == State::Stopped; }) &&
+                  controller.currentTrack().identityKey() == key && !engine->hasSource() &&
+                  window.m_status->text() == Cd::errorText(Cd::Status::Permission) &&
+                  !QApplication::activeModalWidget());
+        fake->readStatus = Cd::Status::Ok;
+        fake->shortRead = true;
+        controller.playRowAt(0);
+        check("CDDA_short_read_not_eof", waitFor([&] { return controller.localState() == State::Stopped; }) &&
+                                             controller.currentTrack().identityKey() == key &&
+                                             window.m_status->text() == Cd::errorText(Cd::Status::ReadError));
+        fake->shortRead = false;
+        controller.setMode(PlayMode::Order);
+        controller.playRowAt(0);
+        check("CDDA_plays_with_seek_and_no_prefetch",
+              waitFor([&] { return controller.isPlaying(); }) && controller.canSeek() && !controller.m_prefetchJob);
+        controller.togglePlay();
+        controller.seekTo(0.75);
+        check("CDDA_pause_seek", controller.localState() == State::Paused && controller.position() >= 0.75);
+        window.flushState();
+        const auto saved = LibraryStore::load();
+        check("CDDA_window_does_not_persist_view_or_queue",
+              saved.valid && !saved.resumeValid && saved.resumeQueue.isEmpty() &&
+                  saved.viewListID == QLatin1String("main") && !saved.trackPaths.contains(key));
+        controller.togglePlay();
+        check("CDDA_natural_end_advances_to_next_audio_track", waitFor([&] {
+                  const auto track = controller.currentTrack();
+                  const auto *identity = track.cdIdentity();
+                  return identity && identity->number == 2 && controller.isPlaying();
+              }));
+        controller.togglePlay();
+        fake->setDisc({}, false);
+        check("CDDA_paused_eject_falls_back_and_stops", waitFor([&] { return cdPage().isEmpty(); }) &&
+                                                            playlist->selectedViewId() == Collections::kAllViewId &&
+                                                            controller.currentTrack().isNull() && !engine->hasSource());
+
+        auto direct = saved;
+        direct.viewListID = firstPage;
+        direct.trackPaths << key;
+        direct.favoriteKeys << key;
+        direct.recentKeys << key;
+        direct.userLists = {UserPlaylist(custom, QStringLiteral("测试列表"))};
+        direct.userLists.first().keys << key;
+        direct.resumeValid = true;
+        direct.resumeTrackKey = ordinary.identityKey();
+        direct.resumeQueue = {key, ordinary.identityKey()};
+        direct.resumeCursor = 1;
+        direct.resumeHistoryIndexes = {0, 1};
+        const bool written = LibraryStore::save(direct) && LibraryStore::saveResume(direct);
+        const auto filtered = LibraryStore::load();
+        check("CDDA_store_filters_and_remaps_direct_writes",
+              written && filtered.resumeValid && filtered.resumeCursor == 0 &&
+                  filtered.resumeHistoryIndexes == QList<int>{0} &&
+                  filtered.resumeQueue == QStringList{ordinary.identityKey()} &&
+                  filtered.viewListID == QLatin1String("main") && !filtered.trackPaths.contains(key) &&
+                  !filtered.favoriteKeys.contains(key) && !filtered.recentKeys.contains(key) &&
+                  filtered.userLists.size() == 1 && filtered.userLists.first().keys.isEmpty());
+
+        const Cd::Toc longDisc{{{1, 1, 0, false}, {1, 2, 750, false}, {1, Cd::kLeadOut, 900, false}}};
+        fake->setDisc(longDisc);
+        const bool discovered = waitFor([&] { return !cdPage().isEmpty(); });
+        if (discovered) playlist->showPage(cdPage());
+        controller.playRowAt(0);
+        const bool playing = waitFor([&] { return controller.currentTrack().isCd() && controller.isPlaying(); });
+        const auto playingKey = controller.currentTrack().identityKey();
+        fake->shortRead = true;
+        controller.seekTo(8);
+        check("CDDA_producer_short_read_stops_active_disc_without_advancing",
+              discovered && playing && waitFor([&] { return controller.localState() == State::Stopped; }) &&
+                  !engine->hasSource() && controller.currentTrack().identityKey() == playingKey &&
+                  window.m_status->text() == Cd::errorText(Cd::Status::ReadError));
+        fake->shortRead = false;
+        controller.playRowAt(0);
+        const bool playingAgain = waitFor([&] { return controller.currentTrack().isCd() && controller.isPlaying(); });
+        playlist->showPage(Collections::kAllViewId);
+        playlist->probeSearch(QStringLiteral("base"));
+        playlist->m_view->selectAt(0, Qt::NoModifier);
+        fake->sendChange({{}, 0, {}, fake->device.path.toUpper()});
+        check("CDDA_interface_removal_stops_active_disc_preserving_other_page",
+              playingAgain && waitFor([&] { return cdPage().isEmpty(); }) &&
+                  controller.localState() == State::Stopped && controller.currentTrack().isNull() &&
+                  !engine->hasSource() && playlist->selectedViewId() == Collections::kAllViewId &&
+                  playlist->m_view->filterActive() && playlist->m_view->selectedRows() == QList<int>{0});
+        fake->setDisc({}, false);
+
+        int repetitions = 0;
+        for (; repetitions < 30; ++repetitions) {
+            fake->setDisc(mixed);
+            if (!waitFor([&] { return !cdPage().isEmpty(); })) break;
+            const QString oldPage = cdPage();
+            playlist->showPage(oldPage);
+            const auto oldDisc = window.m_cdCatalog->discs().first();
+            const auto gate = fake->holdNext();
+            controller.playRowAt(0);
+            const bool opening =
+                waitFor([&] { return gate->entered.load(); }) && controller.localState() == State::Opening;
+            fake->setDisc({}, false);
+            const bool removed = waitFor([&] { return cdPage().isEmpty(); }) && controller.currentTrack().isNull() &&
+                                 !engine->hasSource() && playlist->selectedViewId() == Collections::kAllViewId &&
+                                 !Cd::openTrack(oldDisc, 1);
+            // 原生请求还没返回，上层开流已经收束；先插同 TOC 的新盘，再放行旧请求。
+            const bool cancelled = waitFor([&] {
+                return std::all_of(controller.m_openWorkers.cbegin(), controller.m_openWorkers.cend(),
+                                   [](const auto &worker) { return worker.second->finished.load(); });
+            });
+            fake->setDisc(mixed);
+            gate->release.release();
+            const bool swapped = waitFor([&] { return !cdPage().isEmpty(); }) && cdPage() != oldPage &&
+                                 controller.currentTrack().isNull() && !engine->hasSource() &&
+                                 playlist->selectedViewId() == Collections::kAllViewId;
+            fake->setDisc({}, false);
+            const bool ejected = waitFor([&] { return cdPage().isEmpty(); });
+            if (!opening || !removed || !cancelled || !swapped || !ejected) break;
+        }
+        out << "CDDA race_repetitions=" << repetitions << '\n';
+        check("CDDA_30_inflight_eject_reinsert_generation_races", repetitions == 30 && !fake->outOfRange);
+        const auto oldProbe = fake->holdNext(true);
+        const int probesBefore = fake->probes;
+        fake->setDisc(mixed);
+        const bool probing = waitFor([&] { return oldProbe->entered.load(); });
+        int publishes = 0;
+        QObject::connect(window.m_cdCatalog.get(), &Cd::Catalog::changed, &window, [&] { ++publishes; });
+        fake->setDisc({}, false);
+        QCoreApplication::processEvents();
+        oldProbe->release.release();
+        check("CDDA_late_toc_cannot_restore_removed_page",
+              probing && waitFor([&] { return fake->probes > probesBefore; }) &&
+                  !waitFor([&] { return publishes > 0; }, 250) && cdPage().isEmpty());
+        return failed;
+    }
+
     int sequences(const QString &suite) {
         const bool isMidi = suite == QLatin1String("MIDI");
         const QString root = qEnvironmentVariable("TTPLAYER_TESTDIR") + "/sequences/";
@@ -462,7 +1018,12 @@ public:
         const QString source = root + names.front();
         const std::atomic<bool> keepGoing{false};
         QTemporaryDir converted;
-        for (const QString &name : isMidi ? QStringList{names.front(), "words.kar"} : names) {
+        QStringList convertNames = names;
+        if (isMidi) {
+            convertNames.resize(1);
+            convertNames.append(QStringLiteral("words.kar"));
+        }
+        for (const QString &name : std::as_const(convertNames)) {
             for (const auto codec : {AV_CODEC_ID_PCM_S16LE, AV_CODEC_ID_FLAC, AV_CODEC_ID_MP3}) {
                 EncodeTarget target;
                 target.codecId = codec;
@@ -1297,18 +1858,23 @@ public:
                 const QDir formats(qEnvironmentVariable("TTPLAYER_TESTDIR", QStringLiteral("testlib")) +
                                    QStringLiteral("/formats"));
                 // 注册检查不等于真实解码：没有现场编码器的档另报 fixture SKIP。
-                for (const char *name : {"mp1", "mp2", "wmapro", "wmalossless", "wmavoice", "dca", "mpc7", "mpc8",
-                                         "tak", "shorten", "amrnb", "amrwb"})
-                    check((QByteArray("decoder_registered_") + name).constData(), avcodec_find_decoder_by_name(name));
                 for (const char *name :
-                     {"dts", "dtshd", "mpc", "mpc8", "tak", "shn", "amr", "ac3", "eac3", "mlp", "truehd"})
+                     {"mp1",           "mp2",      "wmapro",   "wmalossless", "wmavoice",   "dca",
+                      "mpc7",          "mpc8",     "tak",      "shorten",     "amrnb",      "amrwb",
+                      "adpcm_ima_wav", "adpcm_ms", "speex",    "atrac3",      "atrac3plus", "atrac3al",
+                      "atrac3plusal",  "real_144", "real_288", "cook",        "sipr",       "pcm_bluray"})
+                    check((QByteArray("decoder_registered_") + name).constData(), avcodec_find_decoder_by_name(name));
+                for (const char *name : {"dts", "dtshd", "mpc", "mpc8", "tak", "shn", "amr", "ac3", "eac3", "mlp",
+                                         "truehd", "ogg", "oma", "rm", "avi", "mpegts"})
                     check((QByteArray("demuxer_registered_") + name).constData(), av_find_input_format(name));
+                const auto globs = Importer::fileDialogFilter().section('(', 1).section(')', 0, 0).split(' ');
                 bool filtersAligned = true;
-                for (const QString &extension :
-                     {"mp1", "mp2", "wma", "dts", "dtshd", "mpc", "mpp",    "mp+", "tak", "shn",
-                      "amr", "awb", "ac3", "ec3", "mlp",   "thd", "truehd", "caf", "au",  "w64"}) {
+                for (const QString extension :
+                     {"mp1", "mp2", "wma", "dts", "dtshd", "mpc",    "mpp", "mp+",  "tak", "shn", "amr",
+                      "awb", "ac3", "ec3", "mlp", "thd",   "truehd", "caf", "au",   "w64", "spx", "oma",
+                      "omg", "aa3", "ra",  "rm",  "rmvb",  "avi",    "ts",  "m2ts", "mts"}) {
                     const bool aligned = ff::playableExtensions().contains(extension) &&
-                                         Importer::fileDialogFilter().contains(QStringLiteral("*.") + extension);
+                                         globs.contains(QStringLiteral("*.") + extension);
                     if (!aligned) qInfo("格式白名单缺项：%s", qUtf8Printable(extension));
                     filtersAligned &= aligned;
                 }
@@ -1333,6 +1899,39 @@ public:
                 if (!imported.problems.isEmpty())
                     qInfo("格式导入拒收：%s", qUtf8Printable(imported.problems.join(QLatin1Char('\n'))));
                 check("format_matrix_directory_import", imported.tracks.size() == count && imported.problems.isEmpty());
+                struct CompatibilityCase {
+                    const char *file;
+                    const char *codec;
+                    bool seek;
+                };
+                for (const auto &sample : {CompatibilityCase{"ima.wav", "IMA ADPCM", true},
+                                           {"ms.wav", "MS ADPCM", true},
+                                           {"voice.spx", "Speex", true},
+                                           {"atrac3.oma", "ATRAC3", true},
+                                           {"atrac3plus.aa3", "ATRAC3+", true},
+                                           {"realaudio.ra", "RealAudio 14.4", false},
+                                           {"realaudio.rm", "RealAudio 14.4", false},
+                                           {"audio.avi", "MP2", true},
+                                           {"audio.ts", "AAC", true},
+                                           {"audio.m2ts", "Blu-ray LPCM", true}}) {
+                    if (QString::fromLatin1(sample.file) == "voice.spx" && !formats.exists(sample.file)) continue;
+                    auto decoder = Decoder::openFile(formats.filePath(sample.file));
+                    const QByteArray label = QByteArray("compatibility_") + sample.file;
+                    check((label + "_codec").constData(), decoder && decoder->formatName() == sample.codec);
+                    if (!decoder || !sample.seek) continue;
+                    std::array<float, 1024> left{}, right{};
+                    constexpr int frames = 1024;
+                    const int64_t middle = decoder->sampleRate() / 2;
+                    const bool forward = decoder->read(left.data(), right.data(), frames, middle) == frames;
+                    const bool rewind = decoder->read(left.data(), right.data(), frames, 0) == frames;
+                    check((label + "_seek").constData(), forward && rewind);
+                }
+                const QDir negatives(formats.filePath("../formats-negative"));
+                const auto rejected = Importer::read({negatives.path()});
+                const QString reasons = rejected.problems.join(QLatin1Char('\n'));
+                check("format_video_rejected_with_reason", rejected.tracks.isEmpty() && rejected.problems.size() == 2 &&
+                                                               reasons.contains(QStringLiteral("没有音频流")) &&
+                                                               reasons.contains(QStringLiteral("无解码器")));
                 const QString uppercase = dir.path() + QStringLiteral("/CORE.DTS");
                 QFile::copy(formats.filePath(QStringLiteral("core.dts")), uppercase);
                 const auto upper = Importer::read({uppercase});
@@ -4012,33 +4611,72 @@ public:
                 }
                 check("UI_spectrum_24fps", window.m_spectrum->m_timer.interval() == 1000 / 24);
                 {
-                    SpectrumView view(engine);
-                    view.resize(231, 40);
-                    engine->setSpectrumEnabled(true);
-                    auto before = view.grab().toImage();
-                    bool covered = true, changed = false;
-                    for (int frame = 0; frame < 30; ++frame) {
-                        float pcm[2048];
-                        for (int i = 0; i < 2048; ++i)
-                            pcm[i] = float(std::sin(i * (0.03 + frame * 0.006)) * (1 - frame / 30.0));
-                        engine->m_spectrum.feed(pcm, pcm, 2048);
-                        const QRect damage = view.advanceFrame();
-                        const auto after = view.grab().toImage();
-                        for (int y = 0; y < after.height(); ++y) {
-                            for (int x = 0; x < after.width(); ++x) {
-                                if (after.pixel(x, y) == before.pixel(x, y)) continue;
-                                changed = true;
-                                covered &= damage.contains(int(x / after.devicePixelRatio()),
-                                                           int(y / after.devicePixelRatio()));
-                            }
-                        }
-                        before = after;
+                    const auto original = window.spectrumStyle();
+                    SettingsWindow settings(&window);
+                    auto *styles = settings.findChild<SkinComboBox *>(QStringLiteral("spectrumStyle"));
+                    const bool options = styles && styles->count() == 4;
+                    check("UI_spectrum_appearance_options", options);
+                    if (options) {
+                        styles->setCurrentIndex(int(SpectrumStyle::Mirror));
+                        const bool liveAndSaved = window.spectrumStyle() == SpectrumStyle::Mirror &&
+                                                  LibraryStore::load().spectrumStyle == SpectrumStyle::Mirror;
+                        window.m_spectrum->setSpectrumStyle(SpectrumStyle::Bars);
+                        window.loadState();
+                        check("UI_spectrum_live_switch_and_restore",
+                              liveAndSaved && window.spectrumStyle() == SpectrumStyle::Mirror);
+                        window.setSpectrumStyle(original);
                     }
-                    check("spectrum_damage_covers_every_changed_pixel", changed && covered);
-                    engine->setSpectrumEnabled(false);
-                    for (int i = 0; i < 60; ++i)
-                        view.advanceFrame();
-                    check("settled_spectrum_needs_no_repaint", view.advanceFrame().isEmpty());
+                    check("UI_spectrum_missing_or_unknown_style_defaults_to_bars",
+                          LibraryStore::Loaded{}.spectrumStyle == SpectrumStyle::Bars &&
+                              spectrumStyleFromInt(999) == SpectrumStyle::Bars);
+                }
+                {
+                    QList<QImage> samples;
+                    bool covered = true, settled = true;
+                    for (const auto style :
+                         {SpectrumStyle::Bars, SpectrumStyle::Curve, SpectrumStyle::Mirror, SpectrumStyle::Segments}) {
+                        SpectrumView view(engine);
+                        view.resize(231, 40);
+                        view.setSpectrumStyle(style);
+                        engine->setSpectrumEnabled(true);
+                        auto before = view.grab().toImage();
+                        bool changed = false;
+                        qint64 renderNs = 0;
+                        for (int frame = 0; frame < 30; ++frame) {
+                            float pcm[2048];
+                            for (int i = 0; i < 2048; ++i)
+                                pcm[i] = float(std::sin(i * (0.03 + frame * 0.006)) * (1 - frame / 30.0));
+                            engine->m_spectrum.feed(pcm, pcm, 2048);
+                            const QRect damage = view.advanceFrame();
+                            QElapsedTimer timer;
+                            timer.start();
+                            const auto after = view.grab().toImage();
+                            renderNs += timer.nsecsElapsed();
+                            if (frame == 10) samples.append(after);
+                            for (int y = 0; y < after.height(); ++y) {
+                                for (int x = 0; x < after.width(); ++x) {
+                                    if (after.pixel(x, y) == before.pixel(x, y)) continue;
+                                    changed = true;
+                                    covered &= damage.contains(int(x / after.devicePixelRatio()),
+                                                               int(y / after.devicePixelRatio()));
+                                }
+                            }
+                            before = after;
+                        }
+                        covered &= changed;
+                        out << "spectrum style=" << int(style) << " capture_mean_us=" << renderNs / 30000.0 << '\n';
+                        engine->setSpectrumEnabled(false);
+                        for (int i = 0; i < 60; ++i)
+                            view.advanceFrame();
+                        settled &= view.advanceFrame().isEmpty();
+                    }
+                    bool distinct = true;
+                    for (qsizetype i = 0; i < samples.size(); ++i)
+                        for (qsizetype j = i + 1; j < samples.size(); ++j)
+                            distinct &= samples[i] != samples[j];
+                    check("spectrum_styles_render_distinct_output", distinct);
+                    check("spectrum_damage_covers_every_changed_pixel", covered);
+                    check("settled_spectrum_needs_no_repaint", settled);
                 }
                 window.hide();
                 QCoreApplication::processEvents();
@@ -4457,6 +5095,8 @@ int runRegressionSuite(const QString &suite, QTextStream &out) {
     RegressionTests tests{out};
     if (suite == "REVIEW") return tests.edges();
     if (suite == "CONVERT") return tests.convert();
+    if (suite == "CDDA") return tests.cdda();
+    if (suite == "NES") return tests.nes();
     if (suite == "MIDI" || suite == "MODULE") return tests.sequences(suite);
     if (QStringList{"DECODER", "FORMAT", "GAPLESS", "GAIN", "SPECTRUM", "PLAYBACK", "SCENE", "DEVICE", "SLEEP"}
             .contains(suite))
@@ -4465,7 +5105,7 @@ int runRegressionSuite(const QString &suite, QTextStream &out) {
 }
 
 QStringList regressionSuites() {
-    return {"MIDI",     "MODULE", "REVIEW",  "CONVERT", "DECODER", "FORMAT", "GAPLESS", "GAIN",   "SPECTRUM",
-            "PLAYBACK", "SCENE",  "DEVICE",  "SLEEP",   "LIBRARY", "IMPORT", "COVER",   "SEARCH", "UI",
-            "PERF",     "SYSTEM", "ARCHIVE", "CUE",     "LISTS",   "SHIFT",  "PLAYLIST"};
+    return {"CDDA",   "MIDI",     "MODULE",   "NES",    "REVIEW",  "CONVERT", "DECODER", "FORMAT", "GAPLESS",
+            "GAIN",   "SPECTRUM", "PLAYBACK", "SCENE",  "DEVICE",  "SLEEP",   "LIBRARY", "IMPORT", "COVER",
+            "SEARCH", "UI",       "PERF",     "SYSTEM", "ARCHIVE", "CUE",     "LISTS",   "SHIFT",  "PLAYLIST"};
 }

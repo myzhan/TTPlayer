@@ -62,6 +62,9 @@ PlayerController::PlayerController(AudioEnginePtr engine, QObject *parent)
     m_engine->onFinished = [guard] {
         if (guard) guard->onTrackFinished();
     };
+    m_engine->onInputError = [guard](const QString &problem) {
+        if (guard) guard->failInput(problem);
+    };
     m_engine->onTransition = [guard](const QString &key) {
         if (!guard) return;
         // Audio has already committed this queue item. A mode change before UI delivery
@@ -83,6 +86,40 @@ PlayerController::PlayerController(AudioEnginePtr engine, QObject *parent)
 void PlayerController::setTracks(const QList<Track> &tracks) {
     m_tracks = tracks;
     emit listChanged();
+}
+
+Cd::Disc PlayerController::discFor(const Track &track) const {
+    const auto *identity = track.cdIdentity();
+    if (!identity) return {};
+    for (const auto &disc : m_cdDiscs) {
+        if (disc.device.id == identity->deviceId && disc.generation == identity->generation &&
+            disc.drive->matches(identity->generation))
+            return disc;
+    }
+    return {};
+}
+
+void PlayerController::setCdDiscs(const QList<Cd::Disc> &discs) {
+    m_cdDiscs = discs;
+    QSet<QString> stale;
+    for (const auto &item : m_queue.items())
+        if (item.track.isCd() && discFor(item.track).generation == 0) stale.insert(item.track.identityKey());
+    if (stale.isEmpty()) return;
+    const auto current = currentTrack();
+    const bool affected = current.isCd() && stale.contains(current.identityKey());
+    const bool wasActive = affected && localState() != LocalState::Stopped;
+    m_queue.dropTracks(stale, false);
+    if (affected) {
+        m_lyric = {};
+        stop();
+        emit trackChanged();
+        if (wasActive) emit inputFailed(Cd::errorText(Cd::Status::Removed));
+    }
+}
+
+void PlayerController::failInput(const QString &problem) {
+    stop();
+    emit inputFailed(problem);
 }
 
 void PlayerController::replaceTrackReferences(const QHash<QString, Track> &replacements) {
@@ -109,6 +146,7 @@ PlayerController::~PlayerController() {
     for (auto &worker : m_openWorkers)
         worker.second->cancelled = true;
     m_engine->onFinished = nullptr;
+    m_engine->onInputError = nullptr;
     m_engine->onTransition = nullptr;
     for (auto &worker : m_openWorkers)
         if (worker.first.joinable()) worker.first.join();
@@ -188,6 +226,7 @@ void PlayerController::dropTracks(const QSet<QString> &keys) {
 // R03：重建上下文/游标/历史，装载当前曲并定位；autoPlay=false 停在原位不响。
 bool PlayerController::restoreResume(const QList<QueueItem> &items, std::optional<int> cursor,
                                      const QList<int> &historyIndexes, double position, bool autoPlay) {
+    if (std::ranges::any_of(items, [](const QueueItem &item) { return item.track.isCd(); })) return false;
     m_consecutiveFailures = 0;
     m_queue.restoreScene(items, cursor, historyIndexes);
     const QueueItem *cur = m_queue.current();
@@ -293,18 +332,24 @@ void PlayerController::startLocalAsync(const Track &track, bool autoPlay, double
     m_loadWantsPlay = autoPlay;
     auto job = std::make_shared<RadioOpenJob>();
     m_openJob = job;
-    std::thread worker([this, job, track, token, position, restoring] {
+    std::thread worker([this, job, track, token, position, restoring, disc = discFor(track)] {
         struct Completion {
             std::shared_ptr<RadioOpenJob> job;
             ~Completion() { job->finished = true; }
         } completion{job};
-        auto decoder = openDecoderFor(track, std::shared_ptr<std::atomic<bool>>(job, &job->cancelled));
+        QString error;
+        auto decoder = openDecoderFor(track, std::shared_ptr<std::atomic<bool>>(job, &job->cancelled), disc, &error);
         if (job->cancelled) return;
         QMetaObject::invokeMethod(
             this,
-            [this, token, track, position, restoring, decoder = std::move(decoder)]() mutable {
+            [this, token, track, position, restoring, error, decoder = std::move(decoder)]() mutable {
                 if (token != m_openToken) return;
                 m_openJob.reset();
+                if (track.isCd() && (!decoder || discFor(track).generation == 0)) {
+                    failInput(error.isEmpty() ? Cd::errorText(decoder ? Cd::Status::Removed : Cd::Status::ReadError)
+                                              : error);
+                    return;
+                }
                 if (!decoder) {
                     if (restoring) {
                         Track failed = track;
@@ -487,8 +532,16 @@ void PlayerController::retryRadio() {
 }
 
 // 文件 / 归档 / 电台统一开流（预取与现场播放同一条通路，保证预取真的能用）
-std::unique_ptr<Decoder> PlayerController::openDecoderFor(const Track &track,
-                                                          std::shared_ptr<std::atomic<bool>> cancel) {
+std::unique_ptr<Decoder> PlayerController::openDecoderFor(const Track &track, std::shared_ptr<std::atomic<bool>> cancel,
+                                                          const Cd::Disc &disc, QString *error) {
+    if (const auto *identity = track.cdIdentity()) {
+        auto source = Cd::openTrack(disc, identity->number, cancel);
+        if (!source) {
+            if (error) *error = Cd::errorText(Cd::Status::Removed);
+            return {};
+        }
+        return Decoder::openStream(std::move(source), {}, std::move(cancel), error);
+    }
     if (track.isRadio()) {
         // 电台：QtNetwork 拉流喂自定义 AVIO（不可定位、无时长、不做 ReplayGain）
         // （正常播放路径已改走 startRadioAsync 异步开流；这里保留给需要同步开的调用）
@@ -510,12 +563,12 @@ void PlayerController::schedulePrefetch() {
     cancelPrefetch();
     m_prefetchDecoder.reset();
     m_prefetchKey.clear();
-    if (!m_gapless) return;
+    if (!m_gapless || currentTrack().isCd()) return;
     if (m_sleepPlan == SleepPlan::AfterTrack) return; // 一会儿就停，不必预取
     const QueueItem *peek = m_queue.peekOnFinish(m_mode);
     if (!peek) return;
     const Track &nt = peek->track;
-    if (nt.isRadio()) return; // 直播流不预取
+    if (nt.isRadio() || nt.isCd()) return; // 直播流与实体音乐 CD 不预取
     reapWorkers();
     const Track next = nt;
     const QString queueId = peek->id.toString();
@@ -601,7 +654,12 @@ const QueueItem *PlayerController::advanceToNext() {
 }
 
 void PlayerController::onTrackFinished() {
-    if (!currentTrack().isNull() && currentTrack().isRadio()) {
+    const auto current = currentTrack();
+    if (current.isCd() && discFor(current).generation == 0) {
+        failInput(Cd::errorText(Cd::Status::Removed));
+        return;
+    }
+    if (!current.isNull() && current.isRadio()) {
         m_engine->stop();
         scheduleRadioRetry();
         return;
@@ -755,7 +813,7 @@ QString PlayerController::replayGainStatusText(const Track &track, bool applied)
 
 void PlayerController::loadLyricForCurrent() {
     const Track t = m_queue.currentTrack();
-    if (t.isNull()) {
+    if (t.isNull() || t.isCd()) {
         m_lyric = Lyric{};
         return;
     }
@@ -839,7 +897,7 @@ QString PlayerController::resetLyricShift() {
 
 QString PlayerController::setLyricShift(double seconds) {
     const Track t = m_queue.currentTrack();
-    if (t.isNull()) return QStringLiteral("现在没有正在播的曲目，没什么可校准");
+    if (t.isNull() || t.isCd()) return QStringLiteral("现在没有正在播的曲目，没什么可校准");
     const double v = clampShift(std::round(seconds * 10.0) / 10.0);
     if (std::abs(v) < 0.001)
         m_lyricShifts.remove(t.identityKey());

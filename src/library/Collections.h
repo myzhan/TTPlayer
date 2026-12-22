@@ -1,5 +1,7 @@
 #pragma once
 
+#include "media/cd/CdStream.h"
+
 // 集合层（F04/F05）：把「注册过的曲目 + 收藏 + 自建歌单」装配成左栏那一列可切换的页，
 // 并驱动 GlobalSearch。控制器只管「当前在看的那一页」，页的取舍、键→Track 还原、跨页搜索
 // 都集中在这里——组页 + GlobalSearch 判定的分工。
@@ -75,7 +77,7 @@ public:
     bool toggleFavorite(const QString &key);
 
     // MARK: 媒体库页（扫描贡献的键，由 MainWindow 同步）
-    void setLibraryKeys(const QSet<QString> &keys) { m_libraryKeys = keys; }
+    void setLibraryKeys(const QSet<QString> &keys);
     const QSet<QString> &libraryKeys() const { return m_libraryKeys; }
 
     // MARK: 最近播放 / 最近听的台（F06）
@@ -102,6 +104,9 @@ public:
     int updateRadioAddress(const QString &oldKey, const QString &newKey);
 
     // MARK: 当前视图
+    static bool isCdView(const QString &viewId) { return viewId.startsWith(QLatin1String("@cd:")); }
+    bool hasCdView(const QString &viewId) const { return m_cdPages.contains(viewId); }
+    void setCdDiscs(const QList<Cd::Disc> &discs);
     QString viewId() const { return m_view; }
     void setViewId(const QString &id) { m_view = id; }
     /// 当前视图对应的曲目（按 viewId 解析键→对象）
@@ -140,6 +145,12 @@ private:
     QStringList m_recentRadio;   // 最近听过的台地址，最近的在最前
     QSet<QString> m_libraryKeys; // 扫描贡献的键（媒体库页内容）
     RadioStations m_radio;       // 电台台名 / 分类 / 归属（R13）
+    struct CdPage {
+        QString label;
+        QList<Track> tracks;
+    };
+    QMap<QString, CdPage> m_cdPages;
+    QStringList m_cdOrder;
     QString m_view = kAllViewId;
     mutable GlobalSearch m_search;
 };
