@@ -75,7 +75,11 @@ public:
     bool restoreResume(const QList<QueueItem> &items, std::optional<int> cursor, const QList<int> &historyIndexes,
                        double position, bool autoPlay);
 
+    enum class LocalState { Stopped, Opening, Playing, Paused };
+    LocalState localState() const;
     bool isPlaying() const;
+    bool canSeek() const;
+    double livePosition() const { return m_engine->positionSeconds(); }
     QString radioStatusText() const { return m_radioStatus; }
     QString radioNowPlaying() const { return m_radioTitle; }
     QString radioQualityText() const { return m_radioQuality.summary(m_radioClock.elapsed() / 1000.0); }

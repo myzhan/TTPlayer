@@ -20,6 +20,11 @@ class QMouseEvent;
 class QPaintEvent;
 class QStackedWidget;
 class QLineEdit;
+class QWheelEvent;
+
+namespace Skin {
+int verticalWheelPixels(const QWheelEvent &event, int pixelsPerNotch, int &remainder);
+}
 
 // 菜单只给背景加玻璃 alpha，文字及 QAction 交互仍由 QMenu 负责。
 class SkinMenu : public QMenu {
@@ -236,6 +241,7 @@ private:
     int m_hot = -1;
     int m_rowH = 26;
     int m_scroll = 0;
+    int m_wheelRemainder = 0;
     bool m_opaqueBg = false;
 };
 

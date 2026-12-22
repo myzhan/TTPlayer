@@ -9,6 +9,7 @@
 #include <QAbstractButton>
 #include <QColor>
 #include <QString>
+#include <QTimer>
 
 class QPainter;
 
@@ -145,11 +146,16 @@ class TimeSlider : public QWidget {
     Q_OBJECT
 public:
     explicit TimeSlider(QWidget *parent = nullptr);
-    void setProgress(double v); // 0..1；拖动中忽略（不让 tick 抢游标）
+    void setProgress(double v);
+    void setSeekTarget(double seconds, const QString &unavailable);
+    void setAdvancing(bool advancing);
+    void cancelPreview();
     double ratio() const { return m_dragging ? m_dragValue : m_progress; }
     QSize sizeHint() const override { return {200, 16}; }
 signals:
     void seekRatio(double ratio); // 松手时发
+    void refreshRequested();
+
 protected:
     void paintEvent(QPaintEvent *) override;
     void mousePressEvent(QMouseEvent *) override;
@@ -159,9 +165,15 @@ protected:
     void leaveEvent(QEvent *) override;
 
 private:
+    void showEvent(QShowEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
+    friend class RegressionTests;
+    void syncRefresh();
+    void showPreview(const QMouseEvent &event);
     double ratioAt(qreal x) const;
-    double m_progress = 0, m_dragValue = 0;
-    bool m_dragging = false, m_hot = false;
+    QTimer m_refresh;
+    double m_progress = 0, m_dragValue = 0, m_duration = 0;
+    bool m_dragging = false, m_hot = false, m_advancing = false;
 };
 
 /// 音量槽：凹陷细槽 + 渐变已填 + 玻璃圆推子 + 右侧 "xx%"/"静音"（对应 VolumeWellView）

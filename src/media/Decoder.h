@@ -89,6 +89,7 @@ public:
     /// 顺序解到底数产出帧数（只有自检付这笔钱）
     int64_t countProducedFrames();
     bool resampleTo(int rate);
+    bool forwardOnly() const { return m_streamSrc && !m_streamSrc->seekable(); }
 
 private:
     friend class RegressionTests;
@@ -122,7 +123,6 @@ private:
     AVIOContext *m_pb = nullptr;
     uint8_t *m_ioBuffer = nullptr;
     std::shared_ptr<StreamSource> m_streamSrc;
-    bool forwardOnly() const { return m_streamSrc && !m_streamSrc->seekable(); }
     int32_t m_streamIndex = -1;
     AVRational m_timeBase{1, 1};
     AVRational m_outTB{1, 1};

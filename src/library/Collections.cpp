@@ -146,17 +146,15 @@ QStringList Collections::applyMove(const QStringList &displayed, const QSet<int>
 }
 
 // 拖拽重排落盘：先拿当前页的键序，验 order 是全排列后按页类型写回。
+bool Collections::canReorderView(const QString &viewId) const {
+    return viewId == kAllViewId || viewId == kFavViewId || m_lists.contains(viewId);
+}
+
 bool Collections::reorderView(const QString &viewId, const QStringList &order) {
-    QStringList cur;
-    if (viewId == kAllViewId)
-        cur = m_defaultKeys;
-    else if (viewId == kFavViewId) {
-        cur = m_fav;
-    } else if (viewId == kLibraryViewId || viewId == kRadioViewId || viewId == kRecentViewId ||
-               viewId == kRecentRadioViewId || isRadioCatView(viewId))
-        return false; // 派生页无存储序可改
-    else
-        cur = m_lists.keysOf(viewId); // 自建歌单
+    if (!canReorderView(viewId)) return false;
+    const QStringList cur = viewId == kAllViewId   ? m_defaultKeys
+                            : viewId == kFavViewId ? m_fav
+                                                   : m_lists.keysOf(viewId);
     if (order.size() != cur.size()) return false;
     const QSet<QString> curSet(cur.cbegin(), cur.cend());
     const QSet<QString> ordSet(order.cbegin(), order.cend());

@@ -51,6 +51,7 @@ public:
     /// 自建歌单删键。只影响这一页，不动其它页/队列/磁盘。返回是否真删了
     void removeSearchHits(const QSet<QString> &keys);
     bool removeTrackFromView(const QString &viewId, const QString &key);
+    bool canReorderView(const QString &viewId) const;
     /// 把某页重排为新键序（拖拽）：@all 改 m_all、@fav 改 m_fav、自建歌单走
     /// playlists().reorder。派生页（@library/@radio/@recent/@recentRadio）无存储序可改，返回 false。
     /// order 必须是当前页键集的一个全排列，否则拒绝（不丢条目）。

@@ -46,6 +46,8 @@ public:
     bool resume();
     void stop();
     bool isPlaying() const;
+    bool hasSource() const;
+    bool canSeek() const;
 
     /// 秒 → 可听帧号 seek（当前曲内定位；CUE 区间加自身偏移）
     bool seekSeconds(double sec);

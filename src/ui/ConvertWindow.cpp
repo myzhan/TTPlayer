@@ -6,6 +6,7 @@
 #include "media/AudioEncoder.h"
 
 #include <QCloseEvent>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -153,6 +154,11 @@ ConvertWindow::ConvertWindow(const QList<Track> &tracks, QWidget *parent)
     root->addWidget(m_status);
 
     // —— 按钮 ——
+    m_openOutput = new TTButton(this);
+    m_openOutput->setTextLabel(QStringLiteral("打开输出目录"));
+    m_openOutput->setAccessibleName(QStringLiteral("打开输出目录"));
+    m_openOutput->setPreferredSize({104, 24});
+    m_openOutput->hide();
     m_start = new TTButton(this);
     m_start->setTextLabel(QStringLiteral("开始转换"));
     m_start->setFace(TTButton::Face::Glass);
@@ -168,6 +174,7 @@ ConvertWindow::ConvertWindow(const QList<Track> &tracks, QWidget *parent)
     m_close->setPreferredSize({56, 24});
     auto *btnRow = new QHBoxLayout();
     btnRow->setSpacing(8);
+    btnRow->addWidget(m_openOutput);
     btnRow->addStretch();
     btnRow->addWidget(m_start);
     btnRow->addWidget(m_cancelBtn);
@@ -178,6 +185,10 @@ ConvertWindow::ConvertWindow(const QList<Track> &tracks, QWidget *parent)
     connect(m_browse, &TTButton::clicked, this, [this] {
         const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("选择输出目录"), m_dir->text());
         if (!dir.isEmpty()) m_dir->setText(dir);
+    });
+    connect(m_openOutput, &TTButton::clicked, this, [this] {
+        if (!QFileInfo(m_outDir).isDir() || !QDesktopServices::openUrl(QUrl::fromLocalFile(m_outDir)))
+            setStatus(QStringLiteral("无法打开输出目录：%1").arg(m_outDir), true);
     });
     connect(m_start, &TTButton::clicked, this, &ConvertWindow::start);
     connect(m_cancelBtn, &TTButton::clicked, this, &ConvertWindow::cancelBatch);
@@ -196,6 +207,7 @@ ConvertWindow::ConvertWindow(const QList<Track> &tracks, QWidget *parent)
     connect(this, &ConvertWindow::batchFinished, this, [this](int okCount, int failedCount, bool cancelled) {
         joinWorker(); // 线程已经发完最后一条信号，这里收干净
         applyRunning(false);
+        m_openOutput->setVisible(okCount > 0);
         if (cancelled) {
             setStatus(QStringLiteral("已取消（已完成的 %1 首保留）").arg(okCount));
         } else if (failedCount == 0) {
@@ -229,6 +241,7 @@ void ConvertWindow::closeEvent(QCloseEvent *event) {
 
 void ConvertWindow::start() {
     if (m_running || m_jobs.isEmpty()) return;
+    m_openOutput->hide();
 
     QString dir = m_dir->text().trimmed();
     if (dir.isEmpty()) dir = QFileInfo(m_jobs.first().url().toLocalFile()).absolutePath();
@@ -236,8 +249,8 @@ void ConvertWindow::start() {
         setStatus(QStringLiteral("无法创建输出目录：%1").arg(dir), true);
         return;
     }
-    m_outDir = dir;
-    m_dir->setText(dir);
+    m_outDir = QDir(dir).absolutePath();
+    m_dir->setText(m_outDir);
     m_dir->edit()->setCursorPosition(0);
     m_params = currentParams(); // 参数在 UI 线程定稿，工作线程不再碰控件
 

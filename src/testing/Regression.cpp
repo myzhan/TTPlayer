@@ -28,6 +28,7 @@
 #include <QScrollBar>
 #include <QStyleOptionSlider>
 #include <QWheelEvent>
+#include <QToolTip>
 #include <QPainter>
 #include <QSystemTrayIcon>
 #include <QKeyEvent>
@@ -588,6 +589,127 @@ public:
         }
         return failed;
     }
+    void playbackFeedback(const QString &path) {
+        QFile fixture(path);
+        const QByteArray pcm = wave(4);
+        if (!fixture.open(QIODevice::WriteOnly) || fixture.write(pcm) != pcm.size()) {
+            check("UI_progress_fixture", false);
+            return;
+        }
+        fixture.close();
+        ScopedTestState state;
+        auto engine = AudioEngine::create();
+        PlayerController ctl(engine);
+        ctl.setGaplessEnabled(false);
+        MainWindow window(&ctl, engine);
+        window.show();
+        waitFor([&] { return window.m_sceneReady; });
+        auto *seek = window.m_seek;
+        const auto mouse = [seek](QEvent::Type type, int x, Qt::MouseButton button, Qt::MouseButtons buttons) {
+            const QPoint pos(x, seek->height() / 2);
+            QMouseEvent event(type, pos, seek->mapToGlobal(pos), button, buttons, Qt::NoModifier);
+            QApplication::sendEvent(seek, &event);
+        };
+        ctl.setTracks({Track(QUrl::fromLocalFile(path))});
+        ctl.playRowAt(0);
+        check("UI_progress_opening_disables_seek", window.m_status->text().contains(QStringLiteral("正在打开")) &&
+                                                       seek->m_duration == 0 && !seek->m_refresh.isActive());
+        const bool started = waitFor([&] { return seek->m_refresh.isActive(); }) &&
+                             window.m_status->text() == QStringLiteral("状态: 播放") && seek->m_duration > 0;
+        ctl.m_tick.stop();
+        const double before = seek->ratio();
+        check("UI_progress_playing_refreshes_between_ticks",
+              started && waitFor([&] { return seek->ratio() > before; }, 400));
+        ctl.togglePlay();
+        check("UI_progress_pause_freezes_and_allows_seek", window.m_status->text() == QStringLiteral("状态: 暂停") &&
+                                                               seek->m_duration > 0 && !seek->m_refresh.isActive());
+        ctl.seekTo(0);
+        const int x = (seek->width() + 1) / 2;
+        mouse(QEvent::MouseMove, x, Qt::NoButton, Qt::NoButton);
+        const bool hover = QToolTip::text() == QStringLiteral("00:02");
+        mouse(QEvent::MouseButtonPress, x, Qt::LeftButton, Qt::LeftButton);
+        const double target = seek->ratio();
+        ctl.seekTo(0.25);
+        check("UI_progress_preview_not_stolen_by_ticks",
+              hover && target >= 0.5 && target < 0.51 && seek->ratio() == target && ctl.position() == 0.25);
+        mouse(QEvent::MouseButtonRelease, x, Qt::LeftButton, Qt::NoButton);
+        check("UI_progress_release_seeks_immediately", !seek->m_dragging && qAbs(seek->ratio() - target) < 1e-6 &&
+                                                           qAbs(ctl.position() - target * ctl.duration()) < 1e-6);
+        ctl.togglePlay();
+        seek->hide();
+        const bool hiddenStopped = !seek->m_refresh.isActive();
+        seek->show();
+        check("UI_progress_hidden_refresh_stops_and_resumes", hiddenStopped && seek->m_refresh.isActive());
+        bool cancelled = true;
+        for (int i = 0; i < 30; ++i) {
+            ctl.playRowAt(0);
+            ctl.stop();
+            cancelled &= window.m_status->text() == QStringLiteral("状态: 停止") && !ctl.currentTrack().isNull() &&
+                         seek->m_duration == 0 && seek->ratio() == 0 && !seek->m_refresh.isActive();
+        }
+        const bool workersDone = waitFor([&] {
+            return std::all_of(ctl.m_openWorkers.cbegin(), ctl.m_openWorkers.cend(),
+                               [](const auto &worker) { return worker.second->finished.load(); });
+        });
+        QCoreApplication::processEvents();
+        check("UI_progress_stop_cancels_30_opens",
+              cancelled && workersDone && !ctl.isPlaying() && window.m_status->text() == QStringLiteral("状态: 停止"));
+        const Track radio = Track::fromRadio(QUrl("https://example.com/live"));
+        ctl.queue().begin({radio}, 0);
+        window.syncState();
+        mouse(QEvent::MouseButtonPress, x, Qt::LeftButton, Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease, x, Qt::LeftButton, Qt::NoButton);
+        check("UI_progress_radio_no_seek", window.m_status->text() == ctl.radioStatusText() &&
+                                               seek->toolTip().contains(QStringLiteral("直播")) && !seek->m_dragging &&
+                                               seek->ratio() == 0 && !ctl.canSeek());
+    }
+
+    void timedLyricScroll() {
+        PlayerController ctl(AudioEngine::create());
+        ctl.m_tick.stop();
+        ctl.m_lyric = Lyric::parse("[00:01]First\n[00:02]Second\n[00:03]Third\n[00:04]Fourth\n");
+        LyricWindow window(&ctl);
+        window.show();
+        auto &animation = window.m_scrollAnimation;
+        const auto centered = [&](int row) {
+            return window.m_index == row && window.m_scrollIndex == row &&
+                   animation.state() == QAbstractAnimation::Stopped;
+        };
+
+        emit ctl.positionTicked(1.5, 5);
+        check("timed_lyric_first_line_settles", waitFor([&] { return centered(0); }));
+        emit ctl.positionTicked(2.5, 5);
+        const bool startsAtPreviousLine =
+            animation.state() == QAbstractAnimation::Running && window.m_index == 1 && window.m_scrollIndex == 0;
+        const QImage start = window.grab().toImage();
+        // 手动推进半程，不让机器负载决定能否捕获中间帧。
+        animation.setCurrentTime(animation.duration() / 2);
+        const qreal midway = window.m_scrollIndex;
+        check("timed_lyric_scroll_moves_text_between_rows",
+              startsAtPreviousLine && midway > 0 && midway < 1 && window.grab().toImage() != start);
+
+        emit ctl.positionTicked(2.6, 5);
+        const bool sameRowKeepsProgress = window.m_scrollIndex == midway;
+        emit ctl.positionTicked(3.5, 5);
+        check("timed_lyric_scroll_retargets_without_jump", sameRowKeepsProgress && window.m_index == 2 &&
+                                                               window.m_scrollIndex == midway &&
+                                                               waitFor([&] { return centered(2); }));
+
+        emit ctl.positionTicked(0, 5);
+        check("timed_lyric_seek_across_rows_snaps", centered(-1));
+        emit ctl.positionTicked(1.5, 5);
+        window.hide();
+        const bool stoppedOnHide = centered(0);
+        emit ctl.positionTicked(2.5, 5);
+        window.show();
+        check("timed_lyric_hidden_scroll_is_not_replayed", stoppedOnHide && centered(1));
+
+        emit ctl.positionTicked(3.5, 5);
+        ctl.m_lyric = {};
+        emit ctl.trackChanged();
+        check("timed_lyric_reload_cancels_scroll", centered(-1) && window.m_lyric.isEmpty());
+    }
+
     // 内嵌歌词真实探针：复用已有后台开流/预取，不改源文件或用户存档。
     void embeddedLyrics() {
         const QString root = qEnvironmentVariable("TTPLAYER_TESTDIR") + "/embedded/";
@@ -1089,7 +1211,9 @@ public:
                 stopped = wasCancelled;
                 finished = true;
             });
+            const bool hiddenBefore = win.m_openOutput->isHidden();
             win.start();
+            const bool hiddenDuring = win.m_openOutput->isHidden();
             QElapsedTimer timer;
             timer.start();
             while (!finished && timer.elapsed() < 20000) {
@@ -1102,6 +1226,10 @@ public:
                                              AudioConvert::inputRange(track));
             check("convert_cue_window_batch_samples",
                   batchSamples && started == QStringList{"ramp - 01.wav", "ramp - 02.wav", "ramp - 03.wav"});
+            win.m_dir->setText(dir.path());
+            check("convert_output_action_uses_completed_batch_directory", hiddenBefore && hiddenDuring && finished &&
+                                                                              !win.m_openOutput->isHidden() &&
+                                                                              win.m_outDir == batchDir);
         }
         bool invalidRangesFail = true;
         for (const EncodeRange &range :
@@ -1877,6 +2005,7 @@ public:
             bytes.open(QIODevice::ReadOnly);
             check("shift_does_not_rewrite_lyric", bytes.readAll().contains("[offset:100]"));
             ctl.stop();
+            timedLyricScroll();
             embeddedLyrics();
         } else if (suite == "LIBRARY") {
             Collections col;
@@ -2172,7 +2301,20 @@ public:
             check("search_restore_selection", searchPanel.m_view->selectedRows() == QList<int>{1});
             searchPanel.m_formats = {"FLAC"};
             searchPanel.applySearch();
-            check("format_filter", ctl.tracks().size() == 1 && ctl.tracks().first().identityKey() == b.identityKey());
+            check("format_filter", ctl.tracks().size() == 1 && ctl.tracks().first().identityKey() == b.identityKey() &&
+                                       searchPanel.m_info->text() == QStringLiteral("格式筛选 · 命中 1 首"));
+            const bool canClear = !searchPanel.m_clearFormats->isHidden();
+            searchPanel.m_clearFormats->click();
+            check("format_filter_clear_restores_scene",
+                  canClear && searchPanel.m_clearFormats->isHidden() && !searchPanel.m_view->filterActive() &&
+                      ctl.tracks().size() == 2 && searchPanel.m_view->selectedRows() == QList<int>{1});
+            searchPanel.probeSearch("Alpha");
+            searchPanel.m_formats = {"FLAC"};
+            searchPanel.applySearch();
+            searchPanel.m_clearFormats->click();
+            check("format_filter_clear_keeps_keyword",
+                  searchPanel.m_search->text() == "Alpha" && searchPanel.m_view->filterActive() &&
+                      ctl.tracks().size() == 1 && ctl.tracks().first().identityKey() == a.identityKey());
             searchPanel.clearSearch();
             searchPanel.sortView(4);
             check("sort_persisted", col.currentTracks().first().identityKey() == b.identityKey());
@@ -2247,6 +2389,7 @@ public:
             check("ambiguous_normalized_lyric_rejected",
                   Lyric::loadForTrack(Track(QUrl::fromLocalFile(audio))).isEmpty());
             if (suite == "UI") {
+                playbackFeedback(dir.path() + "/progress.wav");
                 check("approved_dark_windowTop", Theme::windowTop.rgba() == 0xff3c4248u);
                 check("approved_dark_windowBottom", Theme::windowBottom.rgba() == 0xff1c2024u);
                 check("approved_dark_panel", Theme::panel.rgba() == 0xff2a2e32u);
@@ -2588,10 +2731,34 @@ public:
                           bar->value() > 0 && view.rowAtPos(QPoint(0, 0)) == bar->value() / PlaylistView::kRowH);
                     bar->setValue(0);
                     const QPoint wheelPos = view.viewport()->rect().center();
-                    QWheelEvent wheel(wheelPos, view.viewport()->mapToGlobal(wheelPos), QPoint(), QPoint(0, -120),
-                                      Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
-                    QApplication::sendEvent(view.viewport(), &wheel);
-                    check("UI_playlist_scrollbar_wheel", bar->value() > 0);
+                    const auto wheel = [](QWidget *target, QPoint pos, QPoint pixel, QPoint angle) {
+                        QWheelEvent event(pos, target->mapToGlobal(pos), pixel, angle, Qt::NoButton, Qt::NoModifier,
+                                          Qt::NoScrollPhase, false);
+                        QApplication::sendEvent(target, &event);
+                    };
+                    wheel(view.viewport(), wheelPos, {}, QPoint(0, -120));
+                    check("UI_playlist_scrollbar_wheel", bar->value() == 3 * PlaylistView::kRowH);
+                    wheel(view.viewport(), wheelPos, QPoint(0, -7), QPoint(0, -120));
+                    check("UI_playlist_wheel_pixel_priority", bar->value() == 3 * PlaylistView::kRowH + 7);
+                    wheel(view.viewport(), wheelPos, QPoint(10, 0), QPoint(0, -120));
+                    wheel(view.viewport(), wheelPos, {}, QPoint(-120, 0));
+                    wheel(view.viewport(), wheelPos, {}, {});
+                    const bool noVertical = bar->value() == 3 * PlaylistView::kRowH + 7;
+                    wheel(view.viewport(), wheelPos, {}, QPoint(0, -5));
+                    check("UI_playlist_wheel_vertical_only_and_partial_angle",
+                          noVertical && bar->value() == 3 * PlaylistView::kRowH + 10);
+                    SkinListView sidebar;
+                    sidebar.resize(100, 100);
+                    sidebar.setRowHeight(25);
+                    for (int i = 0; i < 20; ++i)
+                        sidebar.addItem(QString::number(i));
+                    wheel(&sidebar, QPoint(2, 20), QPoint(0, -6), QPoint(0, -120));
+                    const bool sidebarPixels = sidebar.rowAt(QPointF(2, 19)) == 1;
+                    wheel(&sidebar, QPoint(2, 20), QPoint(-50, 0), QPoint(0, -120));
+                    for (int i = 0; i < 3; ++i)
+                        wheel(&sidebar, QPoint(2, 20), {}, QPoint(0, -1));
+                    check("UI_sidebar_wheel_pixels_and_fractional_accumulation",
+                          sidebarPixels && sidebar.rowAt(QPointF(2, 18)) == 1 && sidebar.rowAt(QPointF(2, 17)) == 0);
                     scrollCtl.setTracks({longList.first()});
                     QCoreApplication::processEvents();
                     check("UI_playlist_scrollbar_short_list", !bar->isVisible() && bar->value() == 0);
@@ -2626,6 +2793,33 @@ public:
                                           Qt::NoModifier);
                         QApplication::sendEvent(view->viewport(), &event);
                     };
+                    auto drag = [&] {
+                        const QPoint start(12, PlaylistView::kRowH / 2);
+                        const QPoint target(12, 3 * PlaylistView::kRowH);
+                        mouse(QEvent::MouseButtonPress, start, Qt::LeftButton);
+                        mouse(QEvent::MouseMove, target, Qt::LeftButton);
+                        const bool painted = view->m_dragging && view->m_dragTarget >= 0;
+                        mouse(QEvent::MouseButtonRelease, target, Qt::NoButton);
+                        return painted;
+                    };
+                    favorites.replaceLibrary({tracks[0], tracks[4], tracks[5], tracks[6]});
+                    favoritePanel.showPage(Collections::kLibraryViewId);
+                    check("UI_drag_no_insertion_on_read_only_page",
+                          favoriteCtl.tracks().size() == 4 && !drag() && !view->canReorder());
+                    favoritePanel.showPage(Collections::kAllViewId);
+                    favoritePanel.m_formats = {"WAV"};
+                    favoritePanel.applySearch();
+                    const auto originalOrder = favorites.currentTracks();
+                    check("UI_drag_no_insertion_or_reorder_while_filtered",
+                          !drag() && !view->canReorder() && favorites.currentTracks() == originalOrder);
+                    favoritePanel.clearSearch();
+                    const bool allowed = drag();
+                    check("UI_drag_writable_page_reorders", allowed && favorites.currentTracks() != originalOrder);
+                    QStringList keys;
+                    for (const Track &entry : originalOrder)
+                        keys << entry.identityKey();
+                    favorites.reorderView(Collections::kAllViewId, keys);
+                    favoritePanel.showPage(Collections::kAllViewId);
                     auto click = [&](int row) {
                         const QPoint pos = view->favoriteRect(row).center();
                         mouse(QEvent::MouseButtonPress, pos, Qt::LeftButton);

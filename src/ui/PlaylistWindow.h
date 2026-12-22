@@ -71,6 +71,7 @@ private:
     void reorderCurrentView(int target); // 拖拽：把选区整块移到 target 行前（仅存序页生效）
     void applySearch();                  // 关键字空=还原当前页；非空=换成命中表
     void clearSearch();                  // 收放大镜 + 清关键字 + 还原当前页
+    void clearFormats();
     QString selectedViewId() const;      // 左栏当前选中页的 viewId（无=全部页）
     void updateInfo();                   // 「共 N 首 · HH:MM:SS」计数
     void sortView(int key, const QString &viewId = {}); // 0-3 升序、4-7 降序、-1 还原。
@@ -91,6 +92,7 @@ private:
     PlaylistView *m_view = nullptr;
     QLabel *m_caption = nullptr;
     TTButton *m_searchToggle = nullptr;
+    TTButton *m_clearFormats = nullptr;
     SkinLineEdit *m_search = nullptr;
     QLabel *m_info = nullptr;
     QTimer *m_debounce = nullptr;

@@ -45,8 +45,9 @@ public:
     void restoreScene(const Scene &scene);
     void setSearching(bool active) { m_searching = active; }
     /// 搜索或格式筛选生效中：左栏据此隐藏当前页的排序与清空。
-    void setFilterActive(bool active) { m_filterActive = active; }
+    void setFilterActive(bool active);
     bool filterActive() const { return m_filterActive; }
+    bool canReorder() const;
 
     /// 空页时表中央的提示（来自 Collections::emptyHintFor）；空串=不画
     void setEmptyHint(const QString &hint) {
@@ -111,6 +112,7 @@ private:
     bool m_dragging = false;
     QPoint m_pressPos;
     int m_dragTarget = -1;
+    int m_wheelRemainder = 0;
 
     static constexpr int kRowH = 24;
     static constexpr int kDurW = 62;

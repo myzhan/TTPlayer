@@ -89,7 +89,25 @@ PlaylistView::PlaylistView(PlayerController *controller, QWidget *parent)
     reload();
 }
 
+bool PlaylistView::canReorder() const {
+    return !m_filterActive && m_collections && m_collections->canReorderView(m_collections->viewId());
+}
+
+void PlaylistView::setFilterActive(bool active) {
+    m_filterActive = active;
+    if (active && m_pressing) {
+        m_pressing = m_dragging = false;
+        m_dragTarget = -1;
+        viewport()->update();
+    }
+}
+
 void PlaylistView::reload() {
+    if (m_tracks != m_controller->tracks()) {
+        m_pressing = m_dragging = false;
+        m_dragTarget = -1;
+        m_wheelRemainder = 0;
+    }
     if (m_favoritePress) m_favoriteCancelled = true;
     const Scene previous = scene();
     m_tracks = m_controller->tracks();
@@ -293,7 +311,7 @@ void PlaylistView::mousePressEvent(QMouseEvent *event) {
         }
         selectAt(row, event->modifiers());
         // 按下在有效行上→记为潜在拖拽起点（选中行不在选区内时 selectAt 已收到单行）
-        if (row >= 0) {
+        if (row >= 0 && canReorder()) {
             m_pressing = true;
             m_pressPos = event->pos();
             m_dragging = false;
@@ -310,7 +328,7 @@ void PlaylistView::mouseMoveEvent(QMouseEvent *event) {
         event->accept();
         return;
     }
-    if (m_pressing && (event->buttons() & Qt::LeftButton)) {
+    if (m_pressing && canReorder() && (event->buttons() & Qt::LeftButton)) {
         if (!m_dragging && (event->pos() - m_pressPos).manhattanLength() >= QApplication::startDragDistance())
             m_dragging = true;
         if (m_dragging) {
@@ -368,7 +386,7 @@ void PlaylistView::mouseReleaseEvent(QMouseEvent *event) {
             event->accept();
             return;
         }
-        if (m_dragging) {
+        if (m_dragging && canReorder()) {
             const int target = rowAtPos(event->pos());
             if (target >= 0) emit reorderRequested(target);
         }
@@ -453,9 +471,17 @@ void PlaylistView::mouseDoubleClickEvent(QMouseEvent *event) {
 }
 
 void PlaylistView::wheelEvent(QWheelEvent *event) {
-    const int step = kRowH * 3;
-    const int delta = event->angleDelta().y() > 0 ? -step : step;
-    verticalScrollBar()->setValue(verticalScrollBar()->value() + delta);
+    const int step = Skin::verticalWheelPixels(*event, kRowH * 3, m_wheelRemainder);
+    auto *bar = verticalScrollBar();
+    const int next = qBound(bar->minimum(), bar->value() - step, bar->maximum());
+    if (next == bar->value()) {
+        event->ignore();
+        return;
+    }
+    bar->setValue(next);
+    m_hoverRow = rowAtPos(event->position().toPoint());
+    viewport()->update();
+    event->accept();
 }
 
 // 歌曲区域右键：文件/电台操作 + 从列表移除（曲库非筛选态不给，与左栏分流一致）。

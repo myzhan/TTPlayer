@@ -14,6 +14,17 @@
 #include <QVBoxLayout>
 #include <QFontMetrics>
 
+int Skin::verticalWheelPixels(const QWheelEvent &event, int pixelsPerNotch, int &remainder) {
+    if (!event.pixelDelta().isNull()) {
+        remainder = 0;
+        return event.pixelDelta().y();
+    }
+    constexpr int kNotch = 120;
+    const int scaled = event.angleDelta().y() * pixelsPerNotch + remainder;
+    remainder = scaled % kNotch;
+    return scaled / kNotch;
+}
+
 namespace {
 QColor scaledAlpha(QColor c, float a) {
     c.setAlphaF(c.alphaF() * a);
@@ -543,6 +554,7 @@ void SkinListView::clear() {
     m_datas.clear();
     m_current = -1;
     m_scroll = 0;
+    m_wheelRemainder = 0;
     update();
 }
 
@@ -623,8 +635,14 @@ void SkinListView::wheelEvent(QWheelEvent *e) {
         e->ignore();
         return;
     }
-    const int step = e->angleDelta().y() / 120 * m_rowH * 2;
-    m_scroll = qBound(0, m_scroll - step, maxScroll());
+    const int step = Skin::verticalWheelPixels(*e, m_rowH * 2, m_wheelRemainder);
+    const int next = qBound(0, m_scroll - step, maxScroll());
+    if (next == m_scroll) {
+        e->ignore();
+        return;
+    }
+    m_scroll = next;
+    m_hot = rowAt(e->position());
     update();
     e->accept();
 }

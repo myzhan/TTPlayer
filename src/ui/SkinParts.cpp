@@ -10,6 +10,7 @@
 #include <QMouseEvent>
 #include <QEnterEvent>
 #include <QWheelEvent>
+#include <QToolTip>
 #include <QtMath>
 
 namespace {
@@ -490,8 +491,57 @@ void TTButton::paintEvent(QPaintEvent *) {
 // ————————————————————————————————————————————————
 TimeSlider::TimeSlider(QWidget *parent) : QWidget(parent) {
     setAttribute(Qt::WA_Hover, true);
-    setCursor(Qt::PointingHandCursor);
+    setMouseTracking(true);
+    m_refresh.setInterval(33);
+    connect(&m_refresh, &QTimer::timeout, this, &TimeSlider::refreshRequested);
     connect(&GlassNotifier::instance(), &GlassNotifier::changed, this, [this] { update(); });
+}
+
+void TimeSlider::setSeekTarget(double seconds, const QString &unavailable) {
+    if (seconds != m_duration) cancelPreview();
+    m_duration = seconds;
+    setCursor(seconds > 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    setToolTip(seconds > 0 ? QString() : unavailable);
+    update();
+}
+
+void TimeSlider::setAdvancing(bool advancing) {
+    m_advancing = advancing;
+    syncRefresh();
+}
+
+void TimeSlider::syncRefresh() {
+    if (m_advancing && isVisible() && !window()->isMinimized()) {
+        if (!m_refresh.isActive()) m_refresh.start();
+    } else {
+        m_refresh.stop();
+    }
+}
+
+void TimeSlider::showEvent(QShowEvent *event) {
+    QWidget::showEvent(event);
+    if (m_advancing) emit refreshRequested();
+    syncRefresh();
+}
+
+void TimeSlider::hideEvent(QHideEvent *event) {
+    m_refresh.stop();
+    cancelPreview();
+    QWidget::hideEvent(event);
+}
+
+void TimeSlider::cancelPreview() {
+    if (m_dragging || (m_hot && m_duration > 0)) QToolTip::hideText();
+    m_dragging = false;
+    update();
+}
+
+void TimeSlider::showPreview(const QMouseEvent &event) {
+    const qint64 sec = qint64(ratioAt(event.position().x()) * m_duration);
+    const QString minutes =
+        QStringLiteral("%1:%2").arg(sec / 60 % 60, 2, 10, QLatin1Char('0')).arg(sec % 60, 2, 10, QLatin1Char('0'));
+    const QString text = sec >= 3600 ? QStringLiteral("%1:%2").arg(sec / 3600).arg(minutes) : minutes;
+    QToolTip::showText(event.globalPosition().toPoint(), text, this);
 }
 
 double TimeSlider::ratioAt(qreal x) const {
@@ -500,37 +550,48 @@ double TimeSlider::ratioAt(qreal x) const {
 }
 
 void TimeSlider::setProgress(double v) {
-    if (m_dragging) return;
     const double next = qBound(0.0, v, 1.0);
     if (next == m_progress) return;
     m_progress = next;
-    update();
+    if (!m_dragging) update();
 }
 void TimeSlider::enterEvent(QEnterEvent *) {
     m_hot = true;
     update();
 }
 void TimeSlider::leaveEvent(QEvent *) {
+    if (!m_dragging && m_duration > 0) QToolTip::hideText();
     m_hot = false;
     update();
 }
 void TimeSlider::mousePressEvent(QMouseEvent *e) {
+    if (e->button() != Qt::LeftButton || m_duration <= 0) {
+        e->ignore();
+        return;
+    }
     m_dragging = true;
     m_dragValue = ratioAt(e->position().x());
+    showPreview(*e);
     update();
 }
 void TimeSlider::mouseMoveEvent(QMouseEvent *e) {
+    if (m_duration <= 0) {
+        e->ignore();
+        return;
+    }
     if (m_dragging) {
         m_dragValue = ratioAt(e->position().x());
         update();
     }
+    showPreview(*e);
 }
 void TimeSlider::mouseReleaseEvent(QMouseEvent *e) {
-    if (!m_dragging) return;
-    m_dragging = false;
-    m_progress = ratioAt(e->position().x());
-    emit seekRatio(m_progress);
-    update();
+    if (e->button() != Qt::LeftButton || !m_dragging) {
+        e->ignore();
+        return;
+    }
+    cancelPreview();
+    emit seekRatio(ratioAt(e->position().x()));
 }
 
 void TimeSlider::paintEvent(QPaintEvent *) {

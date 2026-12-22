@@ -521,6 +521,10 @@ MainWindow::MainWindow(PlayerController *controller, AudioEnginePtr engine, QWid
         const double dur = m_controller->duration();
         if (dur > 0) m_controller->seekTo(r * dur);
     });
+    connect(m_seek, &TimeSlider::refreshRequested, this, [this] {
+        const double dur = m_controller->duration();
+        if (dur > 0) m_seek->setProgress(m_controller->livePosition() / dur);
+    });
     connect(m_list, &TTButton::clicked, this, [this] { togglePlaylistPanel(); });
     connect(m_eq, &TTButton::clicked, this, [this] { toggleEqPanel(); });
     connect(m_lyric, &TTButton::clicked, this, [this] { toggleLyricPanel(); });
@@ -533,6 +537,7 @@ MainWindow::MainWindow(PlayerController *controller, AudioEnginePtr engine, QWid
             m_collections.recordPlay(cur.identityKey());
             if (cur.isRadio()) m_collections.recordRadioPlay(cur.identityKey());
         }
+        m_seek->cancelPreview();
         syncNowPlaying();
         syncState();
     });
@@ -545,8 +550,10 @@ MainWindow::MainWindow(PlayerController *controller, AudioEnginePtr engine, QWid
     sceneTimer->setInterval(5000);
     connect(sceneTimer, &QTimer::timeout, this, &MainWindow::writeResume);
     sceneTimer->start();
-    connect(m_controller, &PlayerController::positionTicked, this,
-            [this](double pos, double dur) { m_seek->setProgress(dur > 0 ? pos / dur : 0.0); });
+    connect(m_controller, &PlayerController::positionTicked, this, [this](double pos, double dur) {
+        const Track track = m_controller->currentTrack();
+        if (!track.isNull() && !track.isRadio()) m_seek->setProgress(dur > 0 ? pos / dur : 0.0);
+    });
 
     m_engine->setVolume(m_vol);
     m_volume->setValue(m_vol);
@@ -1639,19 +1646,45 @@ void MainWindow::syncNowPlaying() {
 }
 
 void MainWindow::syncState() {
+    using State = PlayerController::LocalState;
+    const Track track = m_controller->currentTrack();
+    const State local = m_controller->localState();
+    const bool radio = !track.isNull() && track.isRadio();
+    const double dur = radio ? 0 : m_controller->duration();
+    const double seekDuration = m_controller->canSeek() ? dur : 0;
+    QString seekHint = QStringLiteral("当前没有可定位的曲目");
+    if (radio)
+        seekHint = QStringLiteral("电台直播无法定位");
+    else if (local == State::Opening)
+        seekHint = QStringLiteral("正在打开，暂无法定位");
+    else if (local == State::Playing || local == State::Paused)
+        seekHint = QStringLiteral("此曲目无法定位");
+    m_seek->setSeekTarget(seekDuration, seekHint);
+    m_seek->setProgress(dur > 0 ? m_controller->livePosition() / dur : 0);
+    m_seek->setAdvancing(local == State::Playing && dur > 0);
     if (!m_persistenceProblem.isEmpty()) {
         m_status->setText(m_persistenceProblem);
         return;
     }
-    const Track track = m_controller->currentTrack();
-    if (!track.isNull() && track.isRadio()) {
+    if (radio) {
         m_status->setText(m_controller->radioStatusText());
         if (!m_controller->radioNowPlaying().isEmpty()) m_codec->setText(m_controller->radioNowPlaying());
         return;
     }
-    const bool playing = m_controller->isPlaying();
-    const QString s = playing
-                          ? QStringLiteral("播放")
-                          : (m_controller->currentTrack().isNull() ? QStringLiteral("停止") : QStringLiteral("暂停"));
-    m_status->setText(QStringLiteral("状态: ") + s);
+    QString status;
+    switch (local) {
+    case State::Stopped:
+        status = QStringLiteral("停止");
+        break;
+    case State::Opening:
+        status = QStringLiteral("正在打开…");
+        break;
+    case State::Playing:
+        status = QStringLiteral("播放");
+        break;
+    case State::Paused:
+        status = QStringLiteral("暂停");
+        break;
+    }
+    m_status->setText(QStringLiteral("状态: ") + status);
 }

@@ -65,7 +65,6 @@ PlaylistWindow::PlaylistWindow(PlayerController *controller, Collections *collec
     m_searchToggle->setGlyph(Skin::Glyph::Search);
     m_searchToggle->setFace(TTButton::Face::Glass);
     m_searchToggle->setPreferredSize({22, 18});
-    m_searchToggle->setToolTip(QStringLiteral("搜索（关键字搜整个播放器）"));
     m_search = new SkinLineEdit(this);
     m_search->setPlaceholderText(QStringLiteral("搜索歌曲 / 艺术家 / 专辑 / 文件名"));
     m_search->setClearButtonEnabled(true);
@@ -77,15 +76,15 @@ PlaylistWindow::PlaylistWindow(PlayerController *controller, Collections *collec
     m_info->setStyleSheet(QStringLiteral("color:%1;background:transparent;").arg(Theme::inkOnGlassSoft.name()));
     topRow->addWidget(m_caption);
     topRow->addWidget(m_searchToggle);
-    auto *formats = new TTButton(this);
-    formats->setTextLabel(QStringLiteral("格式"));
-    formats->setPreferredSize({38, 20});
-    formats->hide();
-    m_searchToggle->setToolTip(QStringLiteral("搜索；右键筛选格式"));
+    m_clearFormats = new TTButton(this);
+    m_clearFormats->setGlyph(Skin::Glyph::Close);
+    m_clearFormats->setPreferredSize({20, 18});
+    m_clearFormats->setAccessibleName(QStringLiteral("清除格式筛选"));
+    m_clearFormats->hide();
+    topRow->addWidget(m_clearFormats);
+    connect(m_clearFormats, &TTButton::clicked, this, &PlaylistWindow::clearFormats);
     m_searchToggle->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(m_searchToggle, &QWidget::customContextMenuRequested, this,
-            [formats](const QPoint &) { formats->click(); });
-    connect(formats, &TTButton::clicked, this, [this, formats] {
+    connect(m_searchToggle, &QWidget::customContextMenuRequested, this, [this](const QPoint &) {
         SkinMenu menu(this);
         for (const QString &format : TrackFilter::formatOptions(m_collections->allTracks())) {
             QAction *action = menu.addAction(format);
@@ -97,11 +96,10 @@ PlaylistWindow::PlaylistWindow(PlayerController *controller, Collections *collec
             });
         }
         menu.addSeparator();
-        connect(menu.addAction(QStringLiteral("全部格式")), &QAction::triggered, this, [this] {
-            m_formats.clear();
-            applySearch();
-        });
-        menu.exec(formats->mapToGlobal(QPoint(0, formats->height())));
+        auto *clear = menu.addAction(QStringLiteral("全部格式"));
+        clear->setEnabled(!m_formats.isEmpty());
+        connect(clear, &QAction::triggered, this, &PlaylistWindow::clearFormats);
+        menu.exec(m_searchToggle->mapToGlobal(QPoint(0, m_searchToggle->height())));
     });
     topRow->addWidget(m_search, 1); // 展开时向右长，收起时不占位
     topRow->addStretch();
@@ -148,7 +146,7 @@ PlaylistWindow::PlaylistWindow(PlayerController *controller, Collections *collec
         } else {
             clearSearch();
         }
-        m_searchToggle->setLit(m_searchOpen);
+        m_searchToggle->setLit(m_searchOpen || !m_formats.isEmpty());
     });
     // Esc 直接退出搜索（不只是丢焦点，否则回到列表看见的是空表）
     connect(m_search, &SkinLineEdit::returnPressed, this, [this] {
@@ -271,6 +269,7 @@ void PlaylistWindow::removeTracks(const QString &view, const QList<Track> &picke
 }
 
 void PlaylistWindow::reorderCurrentView(int target) {
+    if (!m_view->canReorder()) return;
     const QList<Track> cur = m_controller->tracks();
     if (cur.isEmpty()) return;
     QStringList displayed;
@@ -376,7 +375,8 @@ void PlaylistWindow::applySearch() {
         for (const SearchHit &h : r.hits)
             hits.append(h.track);
         m_controller->setTracks(hits);
-        m_view->setEmptyHint(QStringLiteral("没有搜到：换个关键字，或按 Esc 收起搜索"));
+        m_view->setEmptyHint(m_formats.isEmpty() ? QStringLiteral("没有搜到：换个关键字，或按 Esc 收起搜索")
+                                                 : QStringLiteral("没有符合条件的曲目，可清除格式筛选"));
     }
     updateInfo();
 }
@@ -420,12 +420,28 @@ void PlaylistWindow::clearSearch() {
     updateInfo();
 }
 
+void PlaylistWindow::clearFormats() {
+    m_debounce->stop();
+    m_formats.clear();
+    applySearch();
+}
+
 void PlaylistWindow::updateInfo() {
-    const bool searching = m_searchOpen && !m_search->text().trimmed().isEmpty();
+    const bool filteredByFormat = !m_formats.isEmpty();
+    m_searchToggle->setLit(m_searchOpen || filteredByFormat);
+    m_searchToggle->setToolTip(filteredByFormat ? QStringLiteral("已启用格式筛选；右键更改")
+                                                : QStringLiteral("搜索；右键筛选格式"));
+    m_clearFormats->setVisible(filteredByFormat);
+    if (filteredByFormat) {
+        QStringList formats(m_formats.cbegin(), m_formats.cend());
+        formats.sort();
+        m_clearFormats->setToolTip(QStringLiteral("清除格式筛选：%1").arg(formats.join(QStringLiteral("、"))));
+    }
     const QList<Track> tracks = m_controller->tracks();
     const int n = tracks.size();
-    if (searching) {
-        m_info->setText(QStringLiteral("命中 %1 首").arg(n));
+    if (m_view->filterActive()) {
+        m_info->setText(
+            (filteredByFormat ? QStringLiteral("格式筛选 · 命中 %1 首") : QStringLiteral("命中 %1 首")).arg(n));
         return;
     }
     // 共 N 首 · HH:MM:SS：累加非电台时长，小时不按 24 小时截断。
@@ -443,7 +459,7 @@ void PlaylistWindow::updateInfo() {
 // 按目标身份写回成员次序；不把当前页的筛选结果当作整页，key>=4 代表降序。
 void PlaylistWindow::sortView(int key, const QString &viewId) {
     const QString id = viewId.isEmpty() ? m_collections->viewId() : viewId;
-    if (id == m_collections->viewId() && m_view->filterActive()) return;
+    if (!m_collections->canReorderView(id) || (id == m_collections->viewId() && m_view->filterActive())) return;
     const bool descending = key >= 4;
     if (descending) key -= 4;
     if (key < 0) {
@@ -558,7 +574,7 @@ void PlaylistWindow::buildSidebarMenu(QMenu &menu, const QString &id) {
             if (m_collections->viewId() != id || m_view->filterActive()) showPage(id);
             m_view->scrollToCurrent();
         });
-    const bool sortable = custom || id == Collections::kAllViewId || id == Collections::kFavViewId;
+    const bool sortable = m_collections->canReorderView(id);
     if (sortable && !filtered && !target.isEmpty()) {
         QMenu *sort = SkinMenu::addSubmenu(menu, QStringLiteral("排序"));
         const QStringList names = {QStringLiteral("按标题"),     QStringLiteral("按艺术家"),

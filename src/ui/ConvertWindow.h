@@ -47,6 +47,7 @@ protected:
     void closeEvent(QCloseEvent *event) override;
 
 private:
+    friend class RegressionTests;
     void cancelBatch();
     void joinWorker();
     void runBatch();
@@ -76,6 +77,7 @@ private:
     SkinProgress *m_progress = nullptr;
     QLabel *m_status = nullptr;
     TTButton *m_browse = nullptr;
+    TTButton *m_openOutput = nullptr;
     TTButton *m_start = nullptr;
     TTButton *m_cancelBtn = nullptr;
     TTButton *m_close = nullptr;

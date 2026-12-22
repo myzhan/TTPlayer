@@ -7,6 +7,7 @@
 #include "media/Lyric.h"
 #include "SkinWindow.h"
 
+#include <QVariantAnimation>
 #include <QWidget>
 
 class QPlainTextEdit;
@@ -20,11 +21,15 @@ public:
 
 protected:
     void paintBody(QPainter *p, const QRectF &rect) override;
+    void hideEvent(QHideEvent *event) override;
 
 private:
+    friend class RegressionTests;
+
     PlayerController *m_controller;
     Lyric m_lyric;
     QPlainTextEdit *m_plainText = nullptr;
-    double m_pos = 0;
     int m_index = -1;
+    qreal m_scrollIndex = -1;
+    QVariantAnimation m_scrollAnimation;
 };

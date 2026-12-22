@@ -485,6 +485,17 @@ bool AudioEngine::isPlaying() const {
     return m_playing;
 }
 
+bool AudioEngine::hasSource() const {
+    std::lock_guard<std::mutex> lk(m_mutex);
+    return bool(m_decoder);
+}
+
+bool AudioEngine::canSeek() const {
+    std::lock_guard<std::mutex> lk(m_mutex);
+    return m_decoder && !m_decoder->forwardOnly() && m_sampleRate > 0 &&
+           (m_playEnd >= 0 ? m_playEnd : double(m_totalFrames) / m_sampleRate) > m_playStart;
+}
+
 QStringList AudioEngine::outputDevices() {
     QStringList list;
     int count = 0;

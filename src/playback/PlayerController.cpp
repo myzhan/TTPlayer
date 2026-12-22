@@ -124,8 +124,21 @@ void PlayerController::setMode(PlayMode m) {
     emit modeChanged();
 }
 
+PlayerController::LocalState PlayerController::localState() const {
+    const Track track = currentTrack();
+    if (track.isNull() || track.isRadio()) return LocalState::Stopped;
+    if (m_openJob) return LocalState::Opening;
+    if (isPlaying()) return LocalState::Playing;
+    return m_engine->hasSource() ? LocalState::Paused : LocalState::Stopped;
+}
+
 bool PlayerController::isPlaying() const {
     return m_engine->isPlaying();
+}
+
+bool PlayerController::canSeek() const {
+    const Track track = currentTrack();
+    return !track.isNull() && !track.isRadio() && !m_openJob && m_engine->canSeek();
 }
 
 double PlayerController::duration() const {
@@ -275,6 +288,7 @@ void PlayerController::startLocalAsync(const Track &track, bool autoPlay, double
     reapWorkers();
     cancelPrefetch();
     m_engine->stop();
+    m_positionCache = 0;
     const uint64_t token = ++m_openToken;
     m_loadWantsPlay = autoPlay;
     auto job = std::make_shared<RadioOpenJob>();
@@ -660,7 +674,7 @@ void PlayerController::prev() {
 }
 
 void PlayerController::seekTo(double sec) {
-    if (currentTrack().isRadio()) return;
+    if (!canSeek()) return;
     if (m_engine->seekSeconds(sec)) {
         m_positionCache = sec;
         emit positionTicked(sec, duration());

@@ -8,6 +8,7 @@
 #include <QScrollBar>
 #include <QStyle>
 #include <QVBoxLayout>
+#include <QtMath>
 
 LyricWindow::LyricWindow(PlayerController *controller, QWidget *parent)
     : SkinWindow(QStringLiteral("歌词"), TitleButtons::None, parent), m_controller(controller) {
@@ -50,27 +51,50 @@ LyricWindow::LyricWindow(PlayerController *controller, QWidget *parent)
     connect(&GlassNotifier::instance(), &GlassNotifier::changed, this, updateTextStyle);
     updateTextStyle();
 
+    constexpr int kScrollMs = 220;
+    m_scrollAnimation.setDuration(kScrollMs);
+    m_scrollAnimation.setEasingCurve(QEasingCurve::OutCubic);
+    connect(&m_scrollAnimation, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+        m_scrollIndex = value.toReal();
+        update(body()->geometry());
+    });
+
     connect(m_controller, &PlayerController::trackChanged, this, &LyricWindow::reload);
     connect(m_controller, &PlayerController::lyricShiftChanged, this, &LyricWindow::reload);
     connect(m_controller, &PlayerController::positionTicked, this, [this](double pos, double) {
-        m_pos = pos;
         // 查行只认控制器对齐后的歌词时间轴（整盘词加段起点、用户校准减掉）
         const int idx = m_lyric.lineIndexAt(m_controller->alignedLyricTime(pos));
-        if (idx != m_index) {
-            m_index = idx;
-            update();
+        if (idx == m_index) return;
+        // 高亮立即跟上。相邻行从当前画面继续滚；跨多行定位直接落到目标。
+        const bool animate = isVisible() && !isMinimized() && qAbs(idx - m_index) == 1;
+        m_index = idx;
+        m_scrollAnimation.stop();
+        if (animate) {
+            m_scrollAnimation.setStartValue(m_scrollIndex);
+            m_scrollAnimation.setEndValue(qreal(m_index));
+            m_scrollAnimation.start();
+        } else {
+            m_scrollIndex = m_index;
         }
+        update(body()->geometry());
     });
     reload();
 }
 
 void LyricWindow::reload() {
+    m_scrollAnimation.stop();
     m_lyric = m_controller->currentLyric(); // 控制器统一持有当前歌词
-    m_pos = m_controller->position();
-    m_index = m_lyric.lineIndexAt(m_controller->alignedLyricTime(m_pos));
+    m_index = m_lyric.lineIndexAt(m_controller->alignedLyricTime(m_controller->position()));
+    m_scrollIndex = m_index;
     if (m_plainText->toPlainText() != m_lyric.plainText()) m_plainText->setPlainText(m_lyric.plainText());
     m_plainText->setVisible(!m_lyric.plainText().isEmpty());
     update();
+}
+
+void LyricWindow::hideEvent(QHideEvent *event) {
+    m_scrollAnimation.stop();
+    m_scrollIndex = m_index;
+    SkinWindow::hideEvent(event);
 }
 
 void LyricWindow::paintBody(QPainter *p, const QRectF &r) {
@@ -98,10 +122,12 @@ void LyricWindow::paintBody(QPainter *p, const QRectF &r) {
     const auto &lines = m_lyric.lines();
     const qreal lineH = 30;
     const qreal center = area.center().y();
-    for (int i = 0; i < int(lines.size()); ++i) {
-        const qreal dy = (i - m_index) * lineH;
-        const qreal y = center + dy;
-        if (y < area.top() - lineH || y > area.bottom() + lineH) continue;
+    const qreal visibleRows = area.height() / (2 * lineH) + 1;
+    const int first = qMax(0, qCeil(m_scrollIndex - visibleRows));
+    const int last = qMin(int(lines.size()) - 1, qFloor(m_scrollIndex + visibleRows));
+    p->setClipRect(box, Qt::IntersectClip);
+    for (int i = first; i <= last; ++i) {
+        const qreal y = center + (i - m_scrollIndex) * lineH;
         const int dist = qAbs(i - m_index);
         QFont f = Fonts::base;
         QColor color = Theme::inkOnGlassSoft;
