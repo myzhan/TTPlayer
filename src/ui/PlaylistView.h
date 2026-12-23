@@ -22,7 +22,7 @@ public:
     /// 集合层提供行内收藏状态与电台分类。
     void setCollections(Collections *c) { m_collections = c; }
 
-    void scrollToCurrent(); // 把正在播的那行滚进视野
+    void scrollToCurrent();      // 把正在播的那行滚进视野
     void focusResult(bool play); // 从搜索框进入：优先已有选中行，否则选第一条。
 
     /// 当前选中的主行（无=-1）：单选时即那一行，多选时是最后移动到的那行
