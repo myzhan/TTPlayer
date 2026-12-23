@@ -34,6 +34,3 @@
 [submodule "3rd/libxmp"]
 	path = 3rd/libxmp
 	url = https://github.com/libxmp/libxmp.git
-[submodule "3rd/binjnes"]
-	path = 3rd/binjnes
-	url = https://github.com/binji/binjnes.git

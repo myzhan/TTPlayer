@@ -10,7 +10,6 @@
 #include "media/cd/CdCatalog.h"
 #include <thread>
 #include "ui/MainWindow.h"
-#include "ui/NesWindow.h"
 #include "ui/PlaylistWindow.h"
 #include "ui/PlaylistView.h"
 #include "ui/EqWindow.h"
@@ -47,7 +46,6 @@
 #include <QDropEvent>
 #include <QDragEnterEvent>
 #include <QMimeData>
-#include <QProcess>
 #include <SDL3/SDL.h>
 #include "media/PlaylistM3U.h"
 #include "library/Importer.h"
@@ -437,126 +435,6 @@ public:
             QThread::msleep(1);
         }
         return condition();
-    }
-    int nes() {
-        const ScopedTestState state;
-        const QTemporaryDir fixtures;
-        const QString game = fixtures.filePath(QStringLiteral("手柄测试.NES"));
-        const QString invalid = fixtures.filePath(QStringLiteral("截断.nes"));
-        const QString song = fixtures.filePath(QStringLiteral("music.wav"));
-        auto write = [](const QString &path, const QByteArray &data) {
-            QFile file(path);
-            return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
-        };
-        // 自制 NROM：关闭 PPU 渲染，只在垂直消隐期按 $4016 的 A 键位更新背景色。
-        QByteArray rom(16 + 16384, '\0');
-        const auto program = QByteArray::fromHex("78d8a2ff9aa9008d00208d0120" // $8000: 初始化 CPU 和 PPU
-                                                 "2c022010fb"                 // $800d: 等待 PPU 启动
-                                                 "2c022010fb"                 // $8012: 等待下一次垂直消隐
-                                                 "a9018d1640a9008d1640ad16402901aa" // 锁存手柄，取 A 键位作为调色板索引
-                                                 "a93f8d0620a9008d0620bd42808d0720" // 将颜色写到 $3f00
-                                                 "a9008d06208d06204c1280" // 让 PPU 回到背景色输出，再等下一帧
-                                                 "0121");                 // $8042: 松开、按下的颜色
-        rom.replace(0, 5, QByteArray::fromHex("4e45531a01"));
-        rom.replace(16, program.size(), program);
-        rom.replace(rom.size() - 6, 6, QByteArray::fromHex("008000800080"));
-        const bool fixturesOk = write(game, rom) && write(invalid, rom.first(16)) && write(song, wave(20));
-        check("NES_generated_rom_fixture", fixturesOk);
-        if (!fixturesOk) return failed;
-        {
-            const NesWindow bad(invalid);
-            check("NES_truncated_rom_rejected", !bad.loaded());
-            NesWindow gameWindow(game);
-            auto render = [&](unsigned buttons) {
-                return gameWindow.drawFrame(buttons) && gameWindow.drawFrame(buttons);
-            };
-            const auto sample = [&] { return gameWindow.m_frame.pixelColor(64, 72); };
-            const bool firstFrame = gameWindow.loaded() && gameWindow.drawFrame(0) && render(0);
-            check("NES_runs_rom_and_renders", firstFrame && sample() != Qt::black);
-            if (!firstFrame) return failed;
-            const auto idle = sample();
-            QKeyEvent press(QEvent::KeyPress, Qt::Key_X, Qt::NoModifier);
-            QApplication::sendEvent(&gameWindow, &press);
-            const bool keyboard = gameWindow.m_keys == NES_A && render(gameWindow.m_keys) && sample() != idle;
-            const auto pressed = sample();
-            QKeyEvent release(QEvent::KeyRelease, Qt::Key_X, Qt::NoModifier);
-            QApplication::sendEvent(&gameWindow, &release);
-            check("NES_keyboard_reaches_rom_and_releases",
-                  keyboard && gameWindow.m_keys == 0 && render(gameWindow.m_keys) && sample() == idle);
-            QApplication::sendEvent(&gameWindow, &press);
-            QEvent deactivate(QEvent::WindowDeactivate);
-            QApplication::sendEvent(&gameWindow, &deactivate);
-            check("NES_deactivate_clears_keys", gameWindow.m_keys == 0);
-
-            int padCount = 0;
-            SDL_JoystickID *physical = SDL_GetGamepads(&padCount);
-            SDL_free(physical);
-            if (padCount > 0) {
-                out << "REVIEW_PROBE NES_virtual_gamepad SKIP physical controller already selected by API\n";
-            } else {
-                SDL_VirtualJoystickDesc desc{};
-                SDL_INIT_INTERFACE(&desc);
-                desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
-                desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
-                desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
-                const auto id = SDL_AttachVirtualJoystick(&desc);
-                SDL_Joystick *pad = id ? SDL_OpenJoystick(id) : nullptr;
-                const bool mapped = pad && SDL_SetJoystickVirtualButton(pad, SDL_GAMEPAD_BUTTON_EAST, true) &&
-                                    SDL_SetJoystickVirtualAxis(pad, SDL_GAMEPAD_AXIS_LEFTX, -22000) &&
-                                    gameWindow.gamepadButtons() == (NES_A | NES_LEFT) &&
-                                    render(gameWindow.gamepadButtons()) && sample() == pressed && pressed != idle;
-                if (pad) SDL_CloseJoystick(pad);
-                const bool unplugged = id && SDL_DetachVirtualJoystick(id) && gameWindow.gamepadButtons() == 0;
-                check("NES_gamepad_input_and_hot_unplug", mapped && unplugged);
-            }
-            gameWindow.show();
-            const bool ticking = gameWindow.m_timer.isActive();
-            gameWindow.hide();
-            check("NES_hide_stops_frame_timer", ticking && !gameWindow.m_timer.isActive());
-        }
-
-        auto engine = AudioEngine::create();
-        PlayerController controller(engine);
-        MainWindow window(&controller, engine, nullptr, std::make_shared<FakeCd>());
-        const Track track(QUrl::fromLocalFile(song));
-        controller.setTracks({track});
-        controller.playRowAt(0);
-        const bool playing = waitFor([&] { return controller.isPlaying(); });
-        const auto item = controller.queue().current() ? controller.queue().current()->id : QUuid();
-        const auto importBefore = window.m_importGeneration;
-        auto drop = [&](const QString &path) {
-            QMimeData mime;
-            mime.setUrls({QUrl::fromLocalFile(path)});
-            QDragEnterEvent enter({12, 12}, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
-            QApplication::sendEvent(&window, &enter);
-            QDropEvent event({12, 12}, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
-            QApplication::sendEvent(&window, &event);
-            return enter.isAccepted() && event.isAccepted();
-        };
-        const bool opened = drop(game) && window.m_nesProcess &&
-                            waitFor([&] { return window.m_nesProcess->state() == QProcess::Running; });
-        check("NES_main_drop_starts_separate_process",
-              opened && window.m_nesProcess->arguments() == QStringList{QStringLiteral("--fc-nes"), game});
-        if (!opened) return failed;
-        bool swapped = true;
-        int repetitions = 0;
-        for (; repetitions < 30 && swapped; ++repetitions) {
-            // 在同一轮事件分发里连续替换，最终只能启动最后一个路径。
-            swapped = drop(game) && drop(invalid) && waitFor([&] {
-                          return window.m_nesProcess->state() == QProcess::NotRunning &&
-                                 window.m_nesProcess->arguments().last() == invalid;
-                      }) &&
-                      window.m_nesProcess->exitStatus() == QProcess::NormalExit &&
-                      window.m_nesProcess->exitCode() == NesWindow::kRomError;
-        }
-        out << "NES replace_race_repetitions=" << repetitions << '\n';
-        check("NES_last_drop_wins_and_invalid_rom_reports_error",
-              swapped && repetitions == 30 && window.m_status->text().startsWith(QStringLiteral("无法打开 FC 游戏")));
-        check("NES_never_enters_importer_or_interrupts_music",
-              playing && controller.isPlaying() && controller.queue().current() &&
-                  controller.queue().current()->id == item && !item.isNull() &&
-                  window.m_importGeneration == importBefore && window.collections().allTracks().isEmpty());
-        return failed;
     }
     int cdda() {
         const Cd::Toc mixed{{{1, 1, 10, false},
@@ -5096,7 +4974,6 @@ int runRegressionSuite(const QString &suite, QTextStream &out) {
     if (suite == "REVIEW") return tests.edges();
     if (suite == "CONVERT") return tests.convert();
     if (suite == "CDDA") return tests.cdda();
-    if (suite == "NES") return tests.nes();
     if (suite == "MIDI" || suite == "MODULE") return tests.sequences(suite);
     if (QStringList{"DECODER", "FORMAT", "GAPLESS", "GAIN", "SPECTRUM", "PLAYBACK", "SCENE", "DEVICE", "SLEEP"}
             .contains(suite))
@@ -5105,7 +4982,7 @@ int runRegressionSuite(const QString &suite, QTextStream &out) {
 }
 
 QStringList regressionSuites() {
-    return {"CDDA",   "MIDI",     "MODULE",   "NES",    "REVIEW",  "CONVERT", "DECODER", "FORMAT", "GAPLESS",
-            "GAIN",   "SPECTRUM", "PLAYBACK", "SCENE",  "DEVICE",  "SLEEP",   "LIBRARY", "IMPORT", "COVER",
-            "SEARCH", "UI",       "PERF",     "SYSTEM", "ARCHIVE", "CUE",     "LISTS",   "SHIFT",  "PLAYLIST"};
+    return {"CDDA",     "MIDI",     "MODULE", "REVIEW",  "CONVERT", "DECODER", "FORMAT", "GAPLESS", "GAIN",
+            "SPECTRUM", "PLAYBACK", "SCENE",  "DEVICE",  "SLEEP",   "LIBRARY", "IMPORT", "COVER",   "SEARCH",
+            "UI",       "PERF",     "SYSTEM", "ARCHIVE", "CUE",     "LISTS",   "SHIFT",  "PLAYLIST"};
 }

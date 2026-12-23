@@ -328,7 +328,6 @@ def source_materials(destination, binary=None, build_info=""):
         "FluidLite-NOTICE.txt": ROOT / "3rd/fluidlite/LICENSE",
         "LGPL-2.1.txt": ROOT / "3rd/ffmpeg/COPYING.LGPLv2.1",
         "libxmp-MIT.txt": ROOT / "3rd/libxmp/docs/COPYING",
-        "Binjnes-MIT.txt": ROOT / "3rd/binjnes/LICENSE",
         "FluidR3Mono-LICENSE.txt": assets / "FluidR3Mono-LICENSE.txt",
         "TTPlayer-MIT.txt": ROOT / "LICENSE",
     }
@@ -355,13 +354,6 @@ def source_materials(destination, binary=None, build_info=""):
                     continue
                 fields, name = entry.split(b"\t", 1)
                 entry_name = os.fsdecode(name)
-                if relative == "3rd/binjnes" and entry_name not in {
-                    "LICENSE", "src/cartdb.c", "src/cartdb.h", "src/cartdb.inc.h",
-                    "src/common.c", "src/common.h", "src/emulator.c", "src/emulator.h",
-                    "src/memory.h", "src/vec.h",
-                }:
-                    # 只收录编译用的 Binjnes 源码，不分发 ROM 或上游 GUI 依赖。
-                    continue
                 path = repository / entry_name
                 if fields.startswith(b"160000 "):
                     collect(path)

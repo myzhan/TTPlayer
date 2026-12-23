@@ -184,7 +184,7 @@ if(TTPLAYER_VENDORED)
   set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
   set(SDL_TESTS OFF CACHE BOOL "" FORCE)
   set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
-  # SDL3 负责音频设备和 FC 手柄，窗口仍归 Qt。Linux 上没有 X11/Wayland
+  # 本项目用 SDL3 只做音频设备 IO，窗口与事件都归 Qt。Linux 上没有 X11/Wayland
   # 开发包时，SDL 的 summary 检查会直接把 configure 判失败；打开
   # SDL_UNIX_CONSOLE_BUILD 跳过这项检查，ALSA/PulseAudio 后端仍然保留。
   if(UNIX AND NOT APPLE)
@@ -306,22 +306,6 @@ function(ttplayer_sequence_dependencies)
 endfunction()
 ttplayer_sequence_dependencies()
 
-# 仅构建 Binjnes 的核心，不拉入上游 GUI、测试 ROM 或 Sokol。
-set(_nes_sources 3rd/binjnes/src/emulator.c 3rd/binjnes/src/cartdb.c 3rd/binjnes/src/common.c)
-add_library(ttplayer_nes STATIC ${_nes_sources} src/platform/NesCore.c)
-set_target_properties(ttplayer_nes PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON AUTOMOC OFF AUTORCC OFF)
-target_include_directories(ttplayer_nes SYSTEM PRIVATE 3rd/binjnes/src)
-if(MSVC)
-  target_compile_definitions(ttplayer_nes PRIVATE BINJNES_MSVC _CRT_SECURE_NO_WARNINGS)
-  target_compile_options(ttplayer_nes PRIVATE /W4 /utf-8)
-  set_source_files_properties(${_nes_sources} PROPERTIES COMPILE_OPTIONS /w)
-else()
-  target_compile_definitions(ttplayer_nes PRIVATE
-    "$<$<C_COMPILER_ID:GNU>:BINJNES_GCC>" "$<$<C_COMPILER_ID:Clang,AppleClang>:BINJNES_CLANG>")
-  target_compile_options(ttplayer_nes PRIVATE -Wall -Wextra -Wpedantic)
-  set_source_files_properties(${_nes_sources} PROPERTIES COMPILE_OPTIONS -w)
-endif()
-
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(TTPLAYER_SOUNDFONT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/assets")
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/prepare_soundfont.py"
@@ -385,7 +369,6 @@ qt_add_executable(ttplayer
   src/ui/ConvertWindow.cpp
   src/ui/TrayController.cpp
   src/ui/SpectrumView.cpp
-  src/ui/NesWindow.cpp
   src/ui/SkinDock.cpp
   src/ui/SkinWindow.cpp
   src/ui/SettingsWindow.cpp
@@ -412,7 +395,7 @@ target_link_libraries(ttplayer PRIVATE
   ${ARCHIVE_LIBRARY}
   # 静态链接顺序按依赖
   ${FFMPEG_LINK_LIBRARIES}
-  fluidlite-static xmp_lite_static ttplayer_nes
+  fluidlite-static xmp_lite_static
   # avcodec 的外部编码器（mp3/vorbis/opus）在运行时引用这些库
   ${CODEC_LINK_LIBRARIES}
 )
@@ -567,12 +550,7 @@ elseif(WIN32)
 else()
   set(_tt_legal_dir "share/ttplayer")
 endif()
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS packaging/LEGAL.txt 3rd/binjnes/LICENSE)
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/packaging/LEGAL.txt" _tt_legal_notice)
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/3rd/binjnes/LICENSE" _tt_binjnes_license)
-file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/LEGAL.txt"
-  CONTENT "${_tt_legal_notice}\nBinjnes (MIT)\n\n${_tt_binjnes_license}" @ONLY)
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/LEGAL.txt" DESTINATION "${_tt_legal_dir}")
+install(FILES packaging/LEGAL.txt DESTINATION "${_tt_legal_dir}")
 if(UNIX AND NOT APPLE)
   set(_tt_linux_icon "${CMAKE_CURRENT_BINARY_DIR}/icons/$<CONFIG>/ttplayer.png")
   add_custom_command(OUTPUT "${_tt_linux_icon}"

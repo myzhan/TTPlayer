@@ -11,7 +11,6 @@
 #include "ConvertWindow.h"
 #include "SkinDock.h"
 #include "SettingsWindow.h"
-#include "NesWindow.h"
 #include "media/CoverArt.h"
 #include "media/CueSheet.h"
 #include "library/LibraryStore.h"
@@ -61,7 +60,6 @@
 #include <memory>
 #include <utility>
 #include <QDropEvent>
-#include <QProcess>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QWindow>
@@ -625,11 +623,6 @@ void MainWindow::applyVolume() {
 }
 
 MainWindow::~MainWindow() {
-    if (m_nesProcess && m_nesProcess->state() != QProcess::NotRunning) {
-        m_nesProcess->disconnect(this);
-        m_nesProcess->kill();
-        m_nesProcess->waitForFinished(1000);
-    }
     if (m_watchCancel) m_watchCancel->store(true);
     if (m_importCancel) m_importCancel->store(true);
     if (m_restoreCancel) m_restoreCancel->store(true);
@@ -1523,60 +1516,13 @@ void MainWindow::mouseMoveEvent(QMouseEvent *e) {
 }
 
 void MainWindow::dropEvent(QDropEvent *e) {
-    const auto urls = e->mimeData()->urls();
     QStringList paths;
-    for (const QUrl &u : urls) {
-        if (u.isLocalFile()) {
-            const QString path = u.toLocalFile();
-            const QFileInfo info(path);
-            if (info.suffix().compare(QLatin1String("nes"), Qt::CaseInsensitive) == 0 && !info.isDir()) {
-                if (urls.size() == 1) {
-                    openNes(info.absoluteFilePath());
-                    e->acceptProposedAction();
-                    return;
-                }
-                continue;
-            }
-            paths << path;
-        } else if (u.scheme() == QLatin1String("http") || u.scheme() == QLatin1String("https")) {
+    for (const QUrl &u : e->mimeData()->urls())
+        if (u.isLocalFile())
+            paths << u.toLocalFile();
+        else if (u.scheme() == QLatin1String("http") || u.scheme() == QLatin1String("https"))
             paths << u.toString(); // 拖入电台地址也直接进列
-        }
-    }
-    if (!paths.isEmpty()) loadDirOrFiles(paths);
-}
-
-void MainWindow::openNes(const QString &path) {
-    if (!m_nesProcess) {
-        // ROM 解码和 SDL 设备放在子进程，内核故障不会中止音乐或触碰曲库。
-        m_nesProcess = new QProcess(this);
-        m_nesProcess->setProgram(QCoreApplication::applicationFilePath());
-        m_nesProcess->setStandardOutputFile(QProcess::nullDevice());
-        m_nesProcess->setStandardErrorFile(QProcess::nullDevice());
-        connect(m_nesProcess, &QProcess::started, this, [this] {
-            if (!m_pendingNesPath.isEmpty()) m_nesProcess->kill();
-        });
-        connect(m_nesProcess, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
-            if (!m_pendingNesPath.isEmpty()) {
-                openNes(std::exchange(m_pendingNesPath, {}));
-            } else if (status == QProcess::CrashExit || code != 0) {
-                m_status->setText(status == QProcess::NormalExit && code == NesWindow::kRomError
-                                      ? QStringLiteral("无法打开 FC 游戏：文件损坏、过大或卡带类型不受支持")
-                                      : QStringLiteral("FC 模拟器异常结束"));
-            }
-        });
-        connect(m_nesProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-            if (error != QProcess::FailedToStart) return;
-            m_pendingNesPath.clear();
-            m_status->setText(QStringLiteral("无法启动 FC 模拟器"));
-        });
-    }
-    if (m_nesProcess->state() != QProcess::NotRunning) {
-        m_pendingNesPath = path;
-        if (m_nesProcess->state() == QProcess::Running) m_nesProcess->kill();
-        return;
-    }
-    m_nesProcess->setArguments({QStringLiteral("--fc-nes"), path});
-    m_nesProcess->start();
+    loadDirOrFiles(paths);
 }
 
 void MainWindow::openFiles() {

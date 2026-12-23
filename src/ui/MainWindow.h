@@ -28,7 +28,6 @@ class CoverWindow;
 class SettingsWindow;
 class SkinDock;
 class QFileSystemWatcher;
-class QProcess;
 class QTimer;
 namespace Cd {
 class Catalog;
@@ -125,7 +124,6 @@ private:
     bool m_sceneReady = false, m_savedEQVisible = false;
     friend class RegressionTests;
     void openFiles();
-    void openNes(const QString &path);
     void openFolder();     // 播放列表右键「添加文件夹…」：选目录后整棵导入
     void addRadioPrompt(); // 地址与显示信息一起填，仍走统一后台导入通路。
     void editRadioPrompt(const Track &track);
@@ -181,8 +179,6 @@ private:
     LyricWindow *m_lyricWindow = nullptr; // 懒建
     CoverWindow *m_coverWindow = nullptr; // 懒建（点封面格开合）
     QPointer<SettingsWindow> m_settingsWindow;
-    QProcess *m_nesProcess = nullptr;
-    QString m_pendingNesPath;
     QList<QPointer<QWidget>> m_auxiliaryWindows; // 瞬态成员，封面只在此集合参与组操作
 
     SkinDock *m_dock = nullptr; // 主窗锚点 + 列表/均衡器/歌词自由拖动、靠近才磁吸
