@@ -194,6 +194,19 @@ def sequence_samples(folder):
             archive.write(folder / name, "中文/" + name)
 
 
+def qoa_sample(target):
+    # 系统 FFmpeg CLI 可能早于 QOA：直接写 4 帧标准 QOA，每帧重置预测器。
+    # 交替使用正、负残差，定位错帧时可从 PCM 的符号发现。
+    rate, frame_samples = 8000, 4000
+    slices = frame_samples // 20
+    header = struct.pack(">IHH", (1 << 24) | rate, frame_samples, 24 + slices * 8)
+    frames = []
+    for code in (0, 1, 0, 1):
+        residuals = sum(code << shift for shift in range(0, 60, 3))
+        frames.append(header + bytes(16) + struct.pack(">Q", (1 << 60) | residuals) * slices)
+    (target / "distinct.qoa").write_bytes(b"qoaf" + struct.pack(">I", frame_samples * len(frames)) + b"".join(frames))
+
+
 def generate(folder: Path, matrix: bool, lyrics: bool = False, sequenced: bool = False):
     """folder 下生成曲库；按需补编码矩阵与内嵌歌词素材。"""
     folder.mkdir(parents=True, exist_ok=True)
@@ -280,6 +293,7 @@ def generate(folder: Path, matrix: bool, lyrics: bool = False, sequenced: bool =
     target = folder / "formats"
     target.mkdir(exist_ok=True)
     dsd_samples(target)
+    qoa_sample(target)
     # 播放断续回归：保留完整 12 秒，覆盖真实 producer 的多次 2048 帧顺序读取。
     if not encode(target / "mp3-320.mp3", "libmp3lame", "mp3", extra=["-b:a", "320k", "-t", "12"]):
         raise RuntimeError("cannot generate 320Kbps MP3 regression fixture")
@@ -312,7 +326,8 @@ def generate(folder: Path, matrix: bool, lyrics: bool = False, sequenced: bool =
                 ("dolby.ac3", "ac3", "ac3"), ("dolby.eac3", "eac3", "eac3"),
                 ("lossless.mlp", "mlp", "mlp"), ("lossless.thd", "truehd", "truehd"),
                 ("ima.wav", "adpcm_ima_wav", "wav"), ("ms.wav", "adpcm_ms", "wav"),
-                ("realaudio.rm", "real_144", "rm"),
+                ("realaudio.rm", "real_144", "rm"), ("pcm.voc", "pcm_s16le", "voc"),
+                ("game.adx", "adpcm_adx", "adx"),
                 ("surround.wav", "pcm_s24le", "wav"), ("hires.wav", "pcm_s24le", "wav")]
     for name, codec, container in variants:
         if name == "surround.wav":

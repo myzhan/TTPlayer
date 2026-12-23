@@ -23,6 +23,7 @@
 #include <QAction>
 #include <QPainter>
 #include <QDropEvent>
+#include <QKeyEvent>
 #include <QFutureWatcher>
 #include <QUrl>
 #include <QtConcurrent>
@@ -126,6 +127,7 @@ PlaylistWindow::PlaylistWindow(PlayerController *controller, Collections *collec
         }
         m_controller->retryRadio();
     });
+    // Esc 直接退出搜索（不只是丢焦点，否则回到列表看见的是空表）
     auto *escape = new QShortcut(QKeySequence(Qt::Key_Escape), this);
     connect(escape, &QShortcut::activated, this, &PlaylistWindow::clearSearch);
     root->addLayout(right, 1);
@@ -136,6 +138,7 @@ PlaylistWindow::PlaylistWindow(PlayerController *controller, Collections *collec
     m_debounce->setInterval(kSearchDebounceMs);
     connect(m_debounce, &QTimer::timeout, this, &PlaylistWindow::applySearch);
     connect(m_search, &SkinLineEdit::textChanged, this, [this] { m_debounce->start(); });
+    m_search->edit()->installEventFilter(this);
 
     // 放大镜：展开 / 收起搜索框（收起即退出搜索、还原当前页）
     connect(m_searchToggle, &TTButton::clicked, this, [this] {
@@ -148,11 +151,7 @@ PlaylistWindow::PlaylistWindow(PlayerController *controller, Collections *collec
         }
         m_searchToggle->setLit(m_searchOpen || !m_formats.isEmpty());
     });
-    // Esc 直接退出搜索（不只是丢焦点，否则回到列表看见的是空表）
-    connect(m_search, &SkinLineEdit::returnPressed, this, [this] {
-        m_debounce->stop();
-        applySearch();
-    });
+    connect(m_search, &SkinLineEdit::returnPressed, this, [this] { focusSearchResult(true); });
 
     // 左栏切页：当前行变了→取该行携带的 viewId 切页。
     connect(m_groups, &SkinListView::currentRowChanged, this, [this](int row) {
@@ -398,6 +397,25 @@ void PlaylistWindow::focusSearch() {
     m_search->selectAll();
 }
 
+bool PlaylistWindow::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == m_search->edit() && event->type() == QEvent::KeyPress) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        if (key->key() == Qt::Key_Down && (key->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier) {
+            focusSearchResult(false);
+            return true;
+        }
+    }
+    return SkinWindow::eventFilter(watched, event);
+}
+
+void PlaylistWindow::focusSearchResult(bool play) {
+    if (m_debounce->isActive()) {
+        m_debounce->stop();
+        applySearch();
+    }
+    if (m_view->filterActive()) m_view->focusResult(play);
+}
+
 void PlaylistWindow::probeSearch(const QString &text) {
     if (Collections::isCdView(m_collections->viewId())) return;
     focusSearch();
@@ -417,6 +435,7 @@ void PlaylistWindow::clearSearch() {
         m_search->clear();
     }
     m_searchOpen = false;
+    if (m_search->hasFocus()) m_view->setFocus();
     m_search->setVisible(false);
     m_searchToggle->setLit(false);
     m_controller->setTracks(m_collections->currentTracks());

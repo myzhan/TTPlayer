@@ -444,8 +444,35 @@ void PlaylistView::selectAllRows() {
     viewport()->update();
 }
 
+void PlaylistView::focusResult(bool play) {
+    if (m_tracks.isEmpty()) return;
+    const int row = m_selection.contains(m_selectedRow) ? m_selectedRow : 0;
+    selectAt(row, Qt::NoModifier);
+    scrollToRow(row);
+    setFocus(Qt::ShortcutFocusReason);
+    if (play) emit activateRow(row);
+}
+
 // Delete/退格：对整段选区发起「从列表移除」（上层按页语义分流）；Ctrl/Cmd+A 全选。
 void PlaylistView::keyPressEvent(QKeyEvent *event) {
+    const auto modifiers = event->modifiers() & ~Qt::KeypadModifier;
+    const int key = event->key();
+    if ((key == Qt::Key_Up || key == Qt::Key_Down) && (modifiers == Qt::NoModifier || modifiers == Qt::ShiftModifier)) {
+        if (!m_tracks.isEmpty()) {
+            const int last = int(m_tracks.size()) - 1;
+            const int step = key == Qt::Key_Down ? 1 : -1;
+            const int row = m_selectedRow < 0 ? (step > 0 ? 0 : last) : std::clamp(m_selectedRow + step, 0, last);
+            selectAt(row, modifiers);
+            scrollToRow(row);
+        }
+        event->accept();
+        return;
+    }
+    if ((key == Qt::Key_Return || key == Qt::Key_Enter) && modifiers == Qt::NoModifier) {
+        if (!event->isAutoRepeat() && m_selection.contains(m_selectedRow)) emit activateRow(m_selectedRow);
+        event->accept();
+        return;
+    }
     if (event->matches(QKeySequence::Delete) || event->key() == Qt::Key_Backspace) {
         if (!m_selection.isEmpty() && (!m_collections || !Collections::isCdView(m_collections->viewId())))
             emit removeRequested(selectedRows());
@@ -570,9 +597,13 @@ void PlaylistView::buildContextMenu(QMenu &menu, int row) {
 }
 
 void PlaylistView::scrollToCurrent() {
-    if (m_currentRow < 0) return;
+    scrollToRow(m_currentRow);
+}
+
+void PlaylistView::scrollToRow(int row) {
+    if (row < 0) return;
     const int page = viewport()->height();
-    const int rowTop = m_currentRow * kRowH;
+    const int rowTop = row * kRowH;
     int value = verticalScrollBar()->value();
     if (rowTop < value)
         value = rowTop;

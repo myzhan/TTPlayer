@@ -23,8 +23,9 @@ public:
     void setCollections(Collections *c) { m_collections = c; }
 
     void scrollToCurrent(); // 把正在播的那行滚进视野
+    void focusResult(bool play); // 从搜索框进入：优先已有选中行，否则选第一条。
 
-    /// 当前鼠标选中的主行（无=-1）：单选时即那一行，多选时是最后点的那行
+    /// 当前选中的主行（无=-1）：单选时即那一行，多选时是最后移动到的那行
     int selectedRow() const { return m_selectedRow; }
 
     /// 全部选中行（升序）：右键批量动作据此对整段选区生效
@@ -60,7 +61,7 @@ signals:
     void convertRequested(const QList<Track> &tracks); // 右键「转换为其他格式…」（可多选）
     void editRequested(const Track &track); // 右键电台行「编辑…」：显示名 + 地址同张表单
     void radioRetryRequested(const Track &track);
-    void activateRow(int row);                        // 双击
+    void activateRow(int row);                        // 双击或回车
     void removeRequested(const QList<int> &rows);     // Delete 快捷键移除选区。
     void toggleFavoriteRequested(const QString &key); // 行内爱心只切换单个身份。
     void radioMoveCategoryRequested(const QList<int> &rows,
@@ -76,7 +77,7 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent *) override;
     void leaveEvent(QEvent *) override;
     void wheelEvent(QWheelEvent *) override;
-    void keyPressEvent(QKeyEvent *) override;            // Delete 移除选中 / Ctrl+A 全选
+    void keyPressEvent(QKeyEvent *) override;
     void contextMenuEvent(QContextMenuEvent *) override; // 右键菜单（见 buildContextMenu）
 
 private:
@@ -87,6 +88,7 @@ private:
     void buildContextMenu(QMenu &menu, int row);
     void reload();
     void updateScrollRange();
+    void scrollToRow(int row);
     int rowAtPos(const QPoint &p) const;
     int visibleRows() const;
     qreal durationTextLeft(int row) const;

@@ -58,6 +58,7 @@ signals:
     void editRequested(const Track &track); // 电台行右键「编辑…」（显示名 + 地址同张表单）
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void paintBody(QPainter *p, const QRectF &rect) override;
     // 自建列表页拖入目录/音频时直接进此列表；其它页保持「导入媒体库」的原行为。
     void dropEvent(QDropEvent *event) override;
@@ -72,6 +73,7 @@ private:
     void applySearch();                  // 关键字空=还原当前页；非空=换成命中表
     void clearSearch();                  // 收放大镜 + 清关键字 + 还原当前页
     void clearFormats();
+    void focusSearchResult(bool play);
     QString selectedViewId() const;                     // 左栏当前选中页的 viewId（无=全部页）
     void updateInfo();                                  // 「共 N 首 · HH:MM:SS」计数
     void sortView(int key, const QString &viewId = {}); // 0-3 升序、4-7 降序、-1 还原。

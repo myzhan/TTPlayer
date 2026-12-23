@@ -111,6 +111,7 @@ static const QHash<QString, QString> &nameOverrides() {
         {"adpcm_ima_qt", "IMA ADPCM"},
         {"adpcm_ima_wav", "IMA ADPCM"},
         {"adpcm_ms", "MS ADPCM"},
+        {"adpcm_adx", "ADX"},
         {"adpcm_ieee_adpcm", "IMA ADPCM"},
     };
     return table;
@@ -146,8 +147,8 @@ QString codecName(AVCodecID id, int profile, const QString &container) {
             break;
         }
     }
-    // 需要给 PCM 家族加容器前缀的裸容器：AU / Wave64（属性面板可辨壳）
-    static const QHash<QString, QString> containerPrefixes{{"au", "AU"}, {"w64", "Wave64"}};
+    // 需要给 PCM 家族加容器前缀的容器（属性面板可辨壳）
+    static const QHash<QString, QString> containerPrefixes{{"au", "AU"}, {"w64", "Wave64"}, {"voc", "VOC"}};
     if (!container.isEmpty() && raw.startsWith(QStringLiteral("pcm_"))) {
         const QString tag = containerPrefixes.value(container);
         const QString bits = pcmBitsLabel(raw);
@@ -205,6 +206,7 @@ const QSet<QString> &playableExtensions() {
         const QStringList undeclared{"dsf", "dff",    "au",  "snd",  "w64", "wma",  "asf", "wmv",  "wv",
                                      "ape", "aifc",   "afc", "opus", "oga", "mp1",  "mpp", "mp+",  "amr",
                                      "awb", "truehd", "spx", "ra",   "rm",  "rmvb", "ts",  "m2ts", "mts"};
+        if (av_find_input_format("voc")) s.insert(QStringLiteral("voc"));
         // 保底白名单：本项目从第一天就支持的格式（运行时查询失败时仍可用）
         const QStringList floor{"mp3", "m4a", "mp4", "aac", "flac", "wav", "aiff", "aif", "caf"};
         for (const QString &e : undeclared)

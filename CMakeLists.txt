@@ -472,8 +472,10 @@ else()
   target_compile_options(ttplayer_icon PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-# Windows 版本资源与分发版本共用这一来源。
-set(CPACK_PACKAGE_VERSION 1.1.7)
+# 命令行与各平台分发版本共用这一来源。
+set(CPACK_PACKAGE_VERSION 1.1.8)
+set_source_files_properties(src/app/main.cpp PROPERTIES
+  COMPILE_DEFINITIONS "TTPLAYER_VERSION=\"${CPACK_PACKAGE_VERSION}\"")
 option(TTPLAYER_BUNDLE "Build a macOS application bundle for distribution" OFF)
 if(APPLE AND TTPLAYER_BUNDLE)
   configure_file(packaging/Info.plist.in "${CMAKE_CURRENT_BINARY_DIR}/Info.plist" @ONLY)

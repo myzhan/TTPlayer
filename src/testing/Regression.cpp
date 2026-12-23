@@ -1748,9 +1748,9 @@ public:
                 const auto globs = Importer::fileDialogFilter().section('(', 1).section(')', 0, 0).split(' ');
                 bool filtersAligned = true;
                 for (const QString extension :
-                     {"mp1", "mp2", "wma", "dts", "dtshd", "mpc",    "mpp", "mp+",  "tak", "shn", "amr",
-                      "awb", "ac3", "ec3", "mlp", "thd",   "truehd", "caf", "au",   "w64", "spx", "oma",
-                      "omg", "aa3", "ra",  "rm",  "rmvb",  "avi",    "ts",  "m2ts", "mts"}) {
+                     {"mp1", "mp2", "wma",  "dts", "dtshd",  "mpc",  "mpp", "mp+", "tak", "shn", "amr", "awb",
+                      "ac3", "ec3", "mlp",  "thd", "truehd", "caf",  "au",  "w64", "spx", "oma", "omg", "aa3",
+                      "ra",  "rm",  "rmvb", "avi", "ts",     "m2ts", "mts", "qoa", "voc", "adx"}) {
                     const bool aligned = ff::playableExtensions().contains(extension) &&
                                          globs.contains(QStringLiteral("*.") + extension);
                     if (!aligned) qInfo("格式白名单缺项：%s", qUtf8Printable(extension));
@@ -1791,7 +1791,10 @@ public:
                                            {"realaudio.rm", "RealAudio 14.4", false},
                                            {"audio.avi", "MP2", true},
                                            {"audio.ts", "AAC", true},
-                                           {"audio.m2ts", "Blu-ray LPCM", true}}) {
+                                           {"audio.m2ts", "Blu-ray LPCM", true},
+                                           {"pcm.voc", "VOC 16bit", true},
+                                           {"game.adx", "ADX", true},
+                                           {"distinct.qoa", "QOA", true}}) {
                     if (QString::fromLatin1(sample.file) == "voice.spx" && !formats.exists(sample.file)) continue;
                     auto decoder = Decoder::openFile(formats.filePath(sample.file));
                     const QByteArray label = QByteArray("compatibility_") + sample.file;
@@ -1801,8 +1804,11 @@ public:
                     constexpr int frames = 1024;
                     const int64_t middle = decoder->sampleRate() / 2;
                     const bool forward = decoder->read(left.data(), right.data(), frames, middle) == frames;
+                    const float middleSample = left.front();
                     const bool rewind = decoder->read(left.data(), right.data(), frames, 0) == frames;
-                    check((label + "_seek").constData(), forward && rewind);
+                    check((label + "_seek").constData(),
+                          forward && rewind &&
+                              (decoder->formatName() != "QOA" || (middleSample < 0 && left.front() > 0)));
                 }
                 const QDir negatives(formats.filePath("../formats-negative"));
                 const auto rejected = Importer::read({negatives.path()});
@@ -2767,13 +2773,14 @@ public:
             auto engine = AudioEngine::create();
             PlayerController ctl(engine);
             Collections col;
+            a.setArtist(QStringLiteral("Orchestra"));
             col.setAllTracks({a, b});
             ctl.setTracks(col.currentTracks());
             PlaylistWindow searchPanel(&ctl, &col);
             searchPanel.m_view->selectAt(1, Qt::NoModifier);
-            searchPanel.m_search->setText("Alpha");
+            searchPanel.m_search->setText(QStringLiteral("orchestra ALPHA"));
             searchPanel.applySearch();
-            check("global_search", ctl.tracks().size() == 1);
+            check("global_search", ctl.tracks().size() == 1 && ctl.tracks().first().identityKey() == a.identityKey());
             searchPanel.clearSearch();
             check("search_restore_selection", searchPanel.m_view->selectedRows() == QList<int>{1});
             searchPanel.m_formats = {"FLAC"};
@@ -2793,6 +2800,68 @@ public:
                   searchPanel.m_search->text() == "Alpha" && searchPanel.m_view->filterActive() &&
                       ctl.tracks().size() == 1 && ctl.tracks().first().identityKey() == a.identityKey());
             searchPanel.clearSearch();
+            if (suite == "SEARCH") {
+                searchPanel.show();
+                searchPanel.activateWindow();
+                QApplication::processEvents();
+                searchPanel.focusSearch();
+                auto *edit = searchPanel.m_search->edit();
+                auto *view = searchPanel.m_view;
+                const auto key = [](QWidget *target, int code, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+                    QKeyEvent event(QEvent::KeyPress, code, modifiers);
+                    QApplication::sendEvent(target, &event);
+                };
+                int activated = 0;
+                QObject observer;
+                QObject::connect(view, &PlaylistView::activateRow, &observer, [&activated](int) { ++activated; });
+
+                // 不让事件循环先跑防抖：键盘必须使用刚输入的条件，而不是仍在显示的旧结果。
+                bool immediate = true;
+                for (int i = 0; i < 30; ++i) {
+                    searchPanel.probeSearch("Alpha");
+                    const Track &expected = i % 2 == 0 ? b : a;
+                    edit->setText(expected.title());
+                    key(edit, Qt::Key_Down);
+                    immediate &= view->hasFocus() && view->selectedRows() == QList<int>{0} &&
+                                 ctl.tracks().size() == 1 &&
+                                 ctl.tracks().first().identityKey() == expected.identityKey();
+                }
+                check("search_down_uses_latest_query_without_playing", immediate && activated == 0);
+
+                searchPanel.focusSearch();
+                edit->setText("no such song");
+                key(edit, Qt::Key_Down);
+                key(edit, Qt::Key_Return);
+                edit->clear();
+                key(edit, Qt::Key_Return);
+                check("search_empty_query_or_results_does_not_play",
+                      edit->hasFocus() && activated == 0 && ctl.tracks().size() == 2);
+
+                searchPanel.probeSearch("a");
+                key(edit, Qt::Key_Down);
+                key(view, Qt::Key_Up);
+                key(view, Qt::Key_Down, Qt::ShiftModifier);
+                const bool extended = view->selectedRows() == QList<int>{0, 1};
+                key(view, Qt::Key_Up);
+                check("search_result_arrow_selection", extended && view->selectedRows() == QList<int>{0});
+                key(view, Qt::Key_Return);
+                check("search_result_enter_plays_selected",
+                      activated == 1 && ctl.queue().currentTrack().identityKey() == a.identityKey());
+                ctl.stop();
+
+                searchPanel.probeSearch("Beta");
+                edit->setText("orchestra ALPHA");
+                key(edit, Qt::Key_Enter, Qt::KeypadModifier);
+                check("search_enter_flushes_and_plays_latest_result",
+                      activated == 2 && view->hasFocus() &&
+                          ctl.queue().currentTrack().identityKey() == a.identityKey());
+                key(view, Qt::Key_Escape);
+                check("search_escape_restores_page_without_changing_play_context",
+                      searchPanel.m_search->isHidden() && view->selectedRows() == QList<int>{1} &&
+                          ctl.tracks().size() == 2 && ctl.queue().count() == 1);
+                ctl.stop();
+                searchPanel.clearSearch();
+            }
             searchPanel.sortView(4);
             check("sort_persisted", col.currentTracks().first().identityKey() == b.identityKey());
             // 总时长补齐三段，覆盖进位、24 小时以上与电台不计时。

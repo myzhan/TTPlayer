@@ -92,6 +92,11 @@ static int runSearchListProbe(QTextStream &out) {
     // TrackFilter：关键字大小写不敏感，跨 title/artist
     check("filter_keyword_ci", TrackFilter("ALPHA").matches(a));
     check("filter_artist", TrackFilter("band").matches(b));
+    Track albumTrack = mk("/lib/demo.flac", "Evening Glow", "Singer");
+    albumTrack.setAlbum(QStringLiteral("夜航"));
+    check("filter_all_terms_across_fields",
+          TrackFilter(QStringLiteral("  夜航\tSINGER\u3000Glow  demo ")).matches(albumTrack) &&
+              !TrackFilter(QStringLiteral("夜航 Singer unmatched")).matches(albumTrack));
     check("filter_miss", !TrackFilter("zzz").matches(a));
     check("filter_format", TrackFilter("a", QSet<QString>{QStringLiteral("MP3")}).matches(a) &&
                                !TrackFilter("a", QSet<QString>{QStringLiteral("MP3")}).matches(b));
@@ -108,6 +113,9 @@ static int runSearchListProbe(QTextStream &out) {
     const SearchResult rf = gs.matches(TrackFilter("a", QSet<QString>{QStringLiteral("MP3")}));
     check("gs_format_subset",
           rf.total == 2 && rf.formats.contains(QStringLiteral("FLAC")) && rf.formats.contains(QStringLiteral("MP3")));
+    const auto combined = gs.matches(TrackFilter("BAND Beta", {QStringLiteral("MP3")}));
+    check("gs_multi_term_formats_before_filter",
+          combined.total == 0 && combined.hits.isEmpty() && combined.formats == QStringList{QStringLiteral("FLAC")});
     check("gs_empty_keyword", gs.matches(TrackFilter("   ")).hits.isEmpty());
 
     // UserPlaylists：建/同名区分/组内去重/重排
@@ -1530,7 +1538,7 @@ int main(int argc, char *argv[]) {
     }
     if (argc == 2 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--version")) {
         QTextStream out(stdout);
-        out << "TTPlayer 1.1.5 Qt " << qVersion() << " " << QSysInfo::currentCpuArchitecture() << '\n';
+        out << "TTPlayer " TTPLAYER_VERSION " Qt " << qVersion() << " " << QSysInfo::currentCpuArchitecture() << '\n';
         return 0;
     }
     std::unique_ptr<InstanceGuard> instance;

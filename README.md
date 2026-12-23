@@ -8,7 +8,7 @@ TTPlayer 是一款 Qt 桌面音乐播放器，沿用经典千千静听的独立�
 
 - **本地与归档播放**　音频文件、文件夹、CUE 整轨、M3U 列表、ZIP / TAR / 7z 压缩包都能直接播放，归档内的音频不落地解压；媒体库可跟踪磁盘目录并自动重扫；拒收文件的完整路径与原因可在「设置 → 媒体库」查看、滚动和复制。
 - **网络电台**　直播流、ICY 曲名、自定义台名与电台分类。起播先积累约 2 秒音频，播放中最多缓冲 12 秒，断流按退避重连，台站属性里有欠载与重连统计。
-- **全局搜索**　按标题、艺术家、专辑和文件名搜索整个播放器，命中条目附带来源，退出搜索即回到原列表与选区。
+- **全局搜索**　支持跨标题、艺术家、专辑和文件名组合关键词，例如「周杰伦 晴天」。关键词以空白分隔，顺序不限；命中条目附带来源。按 `↓` 进入结果，再用 `↑` / `↓` 选曲，按 `Enter` 播放；也可在搜索框直接按 `Enter` 播放选中或首条结果。按 `Esc` 回到原列表与选区，不会打断播放。
 - **列表与收藏**　列表管理在左栏右键菜单，曲目右键提供文件、属性、转换等操作；点击时长左侧的爱心即可收藏。列表总时长按 `HH:MM:SS` 显示，不计电台时长。浏览其他列表或搜索不打断当前播放。
 - **无缝播放与响度**　同一专辑的曲目在输出侧直接衔接；ReplayGain 支持曲目与专辑两种口径，并提供前置增益和峰值防削波。
 - **十段均衡器**　逐段调整或套用预设。
@@ -40,9 +40,10 @@ TTPlayer 是一款 Qt 桌面音乐播放器，沿用经典千千静听的独立�
 
 | 类别 | 格式 |
 | --- | --- |
-| 有损音频 | MP1 / MP2 / MP3、AAC、Vorbis、Opus、WMA / WMA Pro / WMA Voice、Musepack SV7 / SV8、AMR-NB / AMR-WB |
+| 有损音频 | MP1 / MP2 / MP3、AAC、Vorbis、Opus、WMA / WMA Pro / WMA Voice、Musepack SV7 / SV8、AMR-NB / AMR-WB、QOA |
 | 无损与高解析音频 | FLAC、Apple Lossless（ALAC）、WavPack、TTA、APE、TAK、Shorten（SHN）、WMA Lossless、PCM WAV / AIFF / CAF / AU / Wave64，以及解码为 PCM 输出的 DSF / DFF |
-| 旧录音与随身听 | IMA ADPCM / MS ADPCM WAV、Ogg Speex（SPX）、Sony OpenMG（OMA / OMG / AA3，含 ATRAC3 / ATRAC3+）、RealAudio（RA / RM / RMVB） |
+| 旧录音与随身听 | IMA ADPCM / MS ADPCM WAV、Ogg Speex（SPX）、Sony OpenMG（OMA / OMG / AA3，含 ATRAC3 / ATRAC3+）、RealAudio（RA / RM / RMVB）、Creative Voice（VOC，PCM / A-law / μ-law） |
+| 游戏音轨 | 未加密的 CRI ADX（`.adx`），当作音频文件直接播放 |
 | 独立音轨 | AC-3 / E-AC-3、DTS / DTS-HD、MLP / TrueHD；也可读取受支持容器中的相应音频流 |
 | 视频文件里的音轨 | AVI、MPEG-TS（TS / M2TS / MTS）可只播放可解码的音轨，不显示视频；M2TS 支持 Blu-ray LPCM |
 | MIDI 与模块音乐 | MID / MIDI / KAR（SMF 0/1，含 RMID 包装）、MOD / XM / S3M / IT；内置默认 GM 音色，无需配置即可播放、定位或转换为普通音频 |

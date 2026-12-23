@@ -36,14 +36,13 @@ void GlobalSearch::build(const QList<SearchPage> &pages) {
 }
 
 SearchResult GlobalSearch::matches(const TrackFilter &filter, int limit) const {
-    // 文本条件单独跑一份判定器：格式档要按「不限格式的全部命中」统计
-    const TrackFilter text(filter.keyword, QSet<QString>{});
     SearchResult r;
     if (filter.isEmpty()) return r;
     const QSet<QString> onFormats = filter.formats;
     QSet<QString> fmtSeen;
     for (const SearchHit &h : m_rows) {
-        if (!text.matches(h.track)) continue;
+        // 格式档按「不限格式的全部命中」统计。
+        if (!filter.matchesText(h.track)) continue;
         const QString fmt = h.track.filterFormat();
         fmtSeen.insert(fmt);
         if (!onFormats.isEmpty() && !onFormats.contains(fmt)) continue;

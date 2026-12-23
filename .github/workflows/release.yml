@@ -436,7 +436,7 @@ jobs:
           body: |
             ## 安装
 
-            - **Windows**：解压到可写目录（不要放 Program Files），运行 `bin/ttplayer.exe`。VC 运行时已随包附带，无需另行安装；用户数据保存在 exe 同目录。
+            - **Windows**：解压到可写目录（不要放 Program Files），运行根目录的 `ttplayer.exe`。VC 运行时已随包附带，无需另行安装；用户数据保存在 exe 同目录。
             - **Linux**：按处理器选择 `linux-x86_64.AppImage` 或 `linux-arm64.AppImage`，`chmod +x` 后直接运行。x86_64 要求 glibc 2.35+（如 Ubuntu 22.04+）；arm64 要求 glibc 2.39+（如 Ubuntu 24.04+）。Qt 6 与 Qt 插件已内置，OpenGL、X11/xcb、DBus 运行库仍由系统提供。
             - **macOS**：打开 dmg，把 ttplayer.app 拖进 Applications。Universal 包同时支持 Apple Silicon 和 Intel Mac。包为 adhoc 签名、未公证，首次启动请右键「打开」。
 
